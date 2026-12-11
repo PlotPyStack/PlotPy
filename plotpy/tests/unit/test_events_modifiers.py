@@ -9,12 +9,16 @@ The modifier keys held down when the mouse button is pressed tell which handler 
 selection tool starts the drag (e.g. `Ctrl` for the multiple selection). Once started,
 the drag goes on and ends whatever the modifier keys pressed or released in the
 meantime, instead of being frozen or left unfinished.
+
+A drag during which the state of the `Ctrl` key changed is undone and redone by
+restoring the geometry of the shape (supported by the shapes which `Ctrl` changes the
+resizing of), as moving the handle again could not restore it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Generator, Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -25,7 +29,15 @@ from guidata.qthelpers import qt_app_context
 
 from plotpy.builder import make
 from plotpy.constants import X_BOTTOM, Y_LEFT
-from plotpy.events import MouseEventMatch, MouseMoveMatch, StatefulEventFilter
+from plotpy.events import (
+    MouseEventMatch,
+    MouseMoveMatch,
+    ObjectHandler,
+    StatefulEventFilter,
+    UndoGeometry,
+    UndoMovePoint,
+)
+from plotpy.items import AnnotatedShape
 from plotpy.tests.unit.utils import create_window
 from plotpy.tools import SelectTool
 
@@ -159,6 +171,33 @@ class Mouse:
     def release(self, xy: tuple[float, float], mods=NO_MOD) -> None:
         """Release the left button"""
         self.send(RELEASE, xy, LEFT, NO_BUTTON, mods)
+
+    def drag(
+        self,
+        path: Sequence[tuple[float, float]],
+        mods: Sequence[QC.Qt.KeyboardModifier],
+    ) -> None:
+        """Press the left button at the first point of a path, move the mouse through
+        the next points and release the button at the last one, with the keyboard
+        modifiers given for each point"""
+        assert len(path) == len(mods)
+        self.press(path[0], mods[0])
+        for xy, mod in zip(path[1:], mods[1:]):
+            self.move(xy, mod)
+        self.release(path[-1], mods[-1])
+
+    def press_key(self, key: QC.Qt.Key) -> None:
+        """Press a key with the `Ctrl` key held down"""
+        event = QG.QKeyEvent(QC.QEvent.Type.KeyPress, key, CTRL)
+        QW.QApplication.sendEvent(self.plot.canvas(), event)
+
+    def undo(self) -> None:
+        """Undo the last action of the selection tool"""
+        self.press_key(QC.Qt.Key.Key_Z)
+
+    def redo(self) -> None:
+        """Redo the last action of the selection tool"""
+        self.press_key(QC.Qt.Key.Key_Y)
 
 
 @pytest.fixture(name="selection_plot")
@@ -346,3 +385,219 @@ def test_multiple_selection_kept_when_ctrl_released_during_drag(
     points = second.points.copy()
     mouse.hover((0.0, 0.0), CTRL)
     np.testing.assert_array_equal(second.points, points)
+
+
+#: Shapes whose resizing depends on `Ctrl`, with the path of the mouse dragging one of
+#: their handles
+CTRL_SHAPES = [
+    pytest.param(
+        lambda: make.circle(-10.0, 0.0, 10.0, 0.0),
+        [(10.0, 0.0), (14.0, 0.0), (18.0, 6.0)],
+        id="circle",
+    ),
+    pytest.param(
+        lambda: make.segment(-10.0, 0.0, 10.0, 5.0),
+        [(10.0, 5.0), (12.0, 10.0), (14.0, 20.0)],
+        id="segment",
+    ),
+    pytest.param(
+        lambda: make.annotated_circle(-10.0, 0.0, 10.0, 0.0),
+        [(10.0, 0.0), (14.0, 0.0), (18.0, 6.0)],
+        id="annotated circle",
+    ),
+]
+
+#: Keyboard modifiers at the three points of a path: `Ctrl` pressed or released
+#: during the drag
+CTRL_PRESSED = (NO_MOD, NO_MOD, CTRL)
+CTRL_RELEASED = (CTRL, CTRL, NO_MOD)
+
+
+def get_points(item: QwtPlotItem) -> np.ndarray:
+    """Return the points of a shape, or of the shape of an annotation"""
+    return (item.shape if isinstance(item, AnnotatedShape) else item).points
+
+
+@pytest.fixture(name="pushed_actions")
+def fixture_pushed_actions(monkeypatch: pytest.MonkeyPatch) -> list[type]:
+    """List the types of the undo actions which the object handlers push"""
+    pushed: list[type] = []
+    push = ObjectHandler.add_undo_move_action
+
+    def spy(self: ObjectHandler, undo_action: Any) -> None:
+        pushed.append(type(undo_action))
+        push(self, undo_action)
+
+    monkeypatch.setattr(ObjectHandler, "add_undo_move_action", spy)
+    return pushed
+
+
+@pytest.mark.parametrize(
+    "mods", [CTRL_PRESSED, CTRL_RELEASED], ids=["pressed", "released"]
+)
+@pytest.mark.parametrize("factory, path", CTRL_SHAPES)
+def test_undo_redo_after_ctrl_changed_during_drag(
+    selection_plot: Callable[..., Mouse],
+    pushed_actions: list[type],
+    factory: Callable[[], QwtPlotItem],
+    path: list[tuple[float, float]],
+    mods: tuple[QC.Qt.KeyboardModifier, ...],
+) -> None:
+    """Undoing or redoing a drag during which `Ctrl` was pressed or released restores
+    the exact geometry before or after the drag, with a single undo or redo: moving
+    the handle again could not restore it, as `Ctrl` changes how it moves"""
+    item = factory()
+    mouse = selection_plot(item)
+    before = get_points(item).copy()
+    mouse.drag(path, mods)
+    after = get_points(item).copy()
+    assert not np.allclose(after, before)
+    assert pushed_actions == [UndoGeometry]
+    mouse.undo()
+    np.testing.assert_array_equal(get_points(item), before)
+    mouse.redo()
+    np.testing.assert_array_equal(get_points(item), after)
+
+
+def test_annotation_label_follows_undo_redo(
+    selection_plot: Callable[..., Mouse],
+) -> None:
+    """Undoing or redoing a drag during which `Ctrl` was pressed moves the label of
+    an annotation with its shape"""
+    annotation = make.annotated_circle(-10.0, 0.0, 10.0, 0.0)
+    mouse = selection_plot(annotation)
+    label_before = annotation.label.G
+    mouse.drag([(10.0, 0.0), (14.0, 0.0), (18.0, 6.0)], CTRL_PRESSED)
+    label_after = annotation.label.G
+    assert label_after != pytest.approx(label_before, abs=TOL)
+    mouse.undo()
+    assert annotation.label.G == pytest.approx(label_before, abs=1e-9)
+    mouse.redo()
+    assert annotation.label.G == pytest.approx(label_after, abs=1e-9)
+
+
+def test_undo_redo_of_segment_moved_by_its_middle_handle(
+    selection_plot: Callable[..., Mouse], pushed_actions: list[type]
+) -> None:
+    """The geometry saved before a drag is not altered by the shape being moved in
+    place: a segment moved by its middle handle, with `Ctrl` pressed during the drag,
+    is restored exactly"""
+    segment = make.segment(-10.0, 0.0, 10.0, 5.0)
+    mouse = selection_plot(segment)
+    before = segment.points.copy()
+    mouse.drag([(0.0, 2.5), (4.0, 2.5), (8.0, 2.5)], CTRL_PRESSED)
+    after = segment.points.copy()
+    assert after[0] == pytest.approx(before[0] + (8.0, 0.0), abs=TOL)
+    assert pushed_actions == [UndoGeometry]
+    mouse.undo()
+    np.testing.assert_array_equal(segment.points, before)
+    mouse.redo()
+    np.testing.assert_array_equal(segment.points, after)
+
+
+def test_undo_redo_of_successive_drags(
+    selection_plot: Callable[..., Mouse], pushed_actions: list[type]
+) -> None:
+    """Each drag has its own undo action, restoring the geometry saved at its start
+    when `Ctrl` was pressed during the drag, and moving the handle again otherwise"""
+    circle = make.circle(-10.0, 0.0, 10.0, 0.0)
+    mouse = selection_plot(circle)
+    no_ctrl = (NO_MOD, NO_MOD, NO_MOD)
+    initial = circle.points.copy()
+    mouse.drag([(10.0, 0.0), (14.0, 0.0), (16.0, 0.0)], no_ctrl)
+    after_first = circle.points.copy()
+    mouse.drag([tuple(circle.points[1]), (18.0, 3.0), (20.0, 6.0)], CTRL_PRESSED)
+    after_second = circle.points.copy()
+    mouse.drag([tuple(circle.points[1]), (22.0, 6.0), (24.0, 6.0)], no_ctrl)
+    after_third = circle.points.copy()
+    assert pushed_actions == [UndoMovePoint, UndoGeometry, UndoMovePoint]
+    mouse.undo()
+    np.testing.assert_allclose(circle.points, after_second, rtol=0, atol=TOL)
+    mouse.undo()
+    np.testing.assert_array_equal(circle.points, after_first)
+    mouse.undo()
+    np.testing.assert_allclose(circle.points, initial, rtol=0, atol=TOL)
+    mouse.redo()
+    np.testing.assert_allclose(circle.points, after_first, rtol=0, atol=TOL)
+    mouse.redo()
+    np.testing.assert_array_equal(circle.points, after_second)
+    mouse.redo()
+    np.testing.assert_allclose(circle.points, after_third, rtol=0, atol=TOL)
+
+
+@pytest.mark.parametrize("mods", [NO_MOD, CTRL], ids=["without Ctrl", "with Ctrl"])
+def test_undo_redo_with_constant_ctrl_state(
+    selection_plot: Callable[..., Mouse],
+    pushed_actions: list[type],
+    mods: QC.Qt.KeyboardModifier,
+) -> None:
+    """A drag during which the state of `Ctrl` does not change is undone and redone
+    as before, by moving the handle again"""
+    circle = make.circle(-10.0, 0.0, 10.0, 0.0)
+    mouse = selection_plot(circle)
+    before = circle.points.copy()
+    mouse.drag([(10.0, 0.0), (14.0, 0.0), (18.0, 6.0)], (mods,) * 3)
+    after = circle.points.copy()
+    assert pushed_actions == [UndoMovePoint]
+    mouse.undo()
+    np.testing.assert_allclose(circle.points, before, rtol=0, atol=TOL)
+    mouse.redo()
+    np.testing.assert_allclose(circle.points, after, rtol=0, atol=TOL)
+
+
+def test_undo_redo_of_shape_not_resized_by_ctrl(
+    selection_plot: Callable[..., Mouse], pushed_actions: list[type]
+) -> None:
+    """A shape which `Ctrl` does not change the resizing of, like a rectangle, is
+    undone and redone as before when `Ctrl` is pressed during the drag of a handle"""
+    rectangle = make.rectangle(-10.0, -10.0, 10.0, 10.0)
+    mouse = selection_plot(rectangle)
+    mouse.drag([(10.0, 10.0), (14.0, 14.0), (18.0, 18.0)], CTRL_PRESSED)
+    assert pushed_actions == [UndoMovePoint]
+    mouse.undo()
+    assert tuple(rectangle.points[2]) == pytest.approx((10.0, 10.0), abs=TOL)
+    mouse.redo()
+    assert tuple(rectangle.points[2]) == pytest.approx((18.0, 18.0), abs=TOL)
+
+
+@pytest.mark.parametrize("factory, path", CTRL_SHAPES)
+def test_restore_geometry_emits_signals_of_handle_moves(
+    selection_plot: Callable[..., Mouse],
+    factory: Callable[[], QwtPlotItem],
+    path: list[tuple[float, float]],
+) -> None:
+    """Restoring the geometry of a shape emits the signals which moving one of its
+    handles with the mouse emits, in the same order, unless asked not to"""
+    item = factory()
+    mouse = selection_plot(item)
+    emitted: list[tuple] = []
+    for name in ("SIG_ITEM_RESIZED", "SIG_ITEM_HANDLE_MOVED", "SIG_ANNOTATION_CHANGED"):
+        signal = getattr(mouse.plot, name)
+        signal.connect(lambda *args, name=name: emitted.append((name, *args)))
+    snapshot = item.snapshot_geometry()
+    mouse.press(path[0])
+    emitted.clear()
+    mouse.move(path[1])
+    moved = list(emitted)
+    assert moved
+    emitted.clear()
+    item.restore_geometry(snapshot)
+    assert emitted == moved
+    emitted.clear()
+    item.restore_geometry(snapshot, dosignal=False)
+    assert not emitted
+    mouse.release(path[1])
+
+
+def test_snapshot_geometry_is_a_copy() -> None:
+    """The snapshot of the geometry of a shape does not change with the shape, and
+    the shape does not change with the snapshot it is restored from"""
+    with qt_app_context(exec_loop=False):
+        segment = make.segment(-10.0, 0.0, 10.0, 5.0)
+        snapshot = segment.snapshot_geometry()
+        segment.move_point_to(2, (4.0, 2.5))
+        assert tuple(segment.points[0]) == pytest.approx((-6.0, 0.0))
+        np.testing.assert_array_equal(snapshot[:2], [(-10.0, 0.0), (10.0, 5.0)])
+        segment.restore_geometry(snapshot)
+        snapshot += 1.0
+        assert tuple(segment.points[0]) == pytest.approx((-10.0, 0.0))

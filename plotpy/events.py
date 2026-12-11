@@ -95,7 +95,7 @@ from qtpy import QtWidgets as QW
 from plotpy.config import CONF
 from plotpy.constants import SHAPE_Z_OFFSET
 from plotpy.coords import axes_to_canvas, canvas_to_axes
-from plotpy.items import AnnotatedPolygon, Marker, PolygonShape
+from plotpy.items import AbstractShape, AnnotatedPolygon, Marker, PolygonShape
 
 if TYPE_CHECKING:
     from qtpy.QtCore import QPoint
@@ -1346,6 +1346,42 @@ class UndoRotatePoint(UndoMoveObject):
         self.obj.rotate_local_shape(pos2, pos1)
 
 
+class UndoGeometry:
+    """Class to handle undo/redo events for dragging a handle, by restoring the
+    geometry of the shape.
+
+    It replaces :py:class:`UndoMovePoint` when the state of the <Ctrl> key changed
+    during the drag: moving the handle again can't restore a geometry which was
+    changed under different states of this key.
+
+    Args:
+        obj: The shape which was dragged.
+        before: The geometry of the shape before the drag.
+        after: The geometry of the shape after the drag.
+    """
+
+    def __init__(self, obj: AbstractShape, before: Any, after: Any) -> None:
+        self.obj = obj
+        self.before = before
+        self.after = after
+
+    def is_valid(self) -> bool:
+        """Check if the object is valid.
+
+        Returns:
+            True if the object is valid, False otherwise.
+        """
+        return self.obj.plot() is not None
+
+    def undo(self) -> None:
+        """Undo the action."""
+        self.obj.restore_geometry(self.before)
+
+    def redo(self) -> None:
+        """Redo the action."""
+        self.obj.restore_geometry(self.after)
+
+
 class ObjectHandler:
     """Base class for handling objects.
 
@@ -1400,6 +1436,10 @@ class ObjectHandler:
         self.undo_index = 0
         self.first_pos = None
         self.undo_action = None
+        # State of the <Ctrl> key and geometry of the active shape during a drag
+        self._first_ctrl: bool | None = None
+        self._geometry_before: Any | None = None
+        self._ctrl_changed = False
 
     @property
     def active(self) -> Any:
@@ -1461,6 +1501,9 @@ class ObjectHandler:
             event: The mouse event.
         """
         plot = filter.plot
+        self._first_ctrl = None
+        self._geometry_before = None
+        self._ctrl_changed = False
         self.inside = False
         self.rotate_inside = False
         self.active = None
@@ -1616,6 +1659,7 @@ class ObjectHandler:
             self.undo_action = UndoMoveObject(self.active, event.pos(), self.first_pos)
         else:
             ctrl = event.modifiers() & QC.Qt.ControlModifier == QC.Qt.ControlModifier
+            self.__track_ctrl_state(ctrl)
             self.active.move_local_point_to(self.handle, event.pos(), ctrl)
             self.undo_action = UndoMovePoint(
                 self.active, self.first_pos, event.pos(), self.handle, ctrl
@@ -1624,6 +1668,23 @@ class ObjectHandler:
         # Images are drawn again without being rendered, unless they are moved
         filter.plot.replot_overlays()
 
+    def __track_ctrl_state(self, ctrl: bool) -> None:
+        """Track the state of the <Ctrl> key while a handle is dragged.
+
+        The geometry of the active shape is saved before its first move, and a
+        change of the state of the <Ctrl> key is noted, so that the drag can be
+        undone exactly when it stops (see :py:meth:`stop_tracking`).
+
+        Args:
+            ctrl: True if the <Ctrl> key is pressed, False otherwise.
+        """
+        if self._first_ctrl is None:
+            self._first_ctrl = ctrl
+            if isinstance(self.active, AbstractShape):
+                self._geometry_before = self.active.snapshot_geometry()
+        elif ctrl != self._first_ctrl:
+            self._ctrl_changed = True
+
     def stop_tracking(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Stop tracking the object.
 
@@ -1631,9 +1692,23 @@ class ObjectHandler:
             filter: The StatefulEventFilter instance.
             event: The mouse event.
         """
+        active = self.active
+        if (
+            self._ctrl_changed
+            and self._geometry_before is not None
+            and active is not None
+        ):
+            # Moving the handle again can't restore a geometry which was changed
+            # under different states of the <Ctrl> key
+            self.undo_action = UndoGeometry(
+                active, self._geometry_before, active.snapshot_geometry()
+            )
         self.add_undo_move_action(self.undo_action)
         if self.unselection_pending:
             self.__unselect_objects(filter)
+        self._first_ctrl = None
+        self._geometry_before = None
+        self._ctrl_changed = False
         self.handle = None
         self.active = None
         self.inside = False

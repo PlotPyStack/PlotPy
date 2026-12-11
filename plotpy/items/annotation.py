@@ -14,7 +14,7 @@ The :mod:`annotation` module provides annotated shape plot items.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 from guidata.dataset import update_dataset
@@ -387,6 +387,31 @@ class AnnotatedShape(AbstractShape):
         self.set_label_position()
         if self.plot():
             self.plot().SIG_ANNOTATION_CHANGED.emit(self)
+
+    def snapshot_geometry(self) -> Any | None:
+        """Return a snapshot of the geometry of the shape, if the shape supports it
+
+        Returns:
+            Snapshot of the geometry of the underlying shape, to be passed to
+             :py:meth:`restore_geometry`, or None if it does not support it
+        """
+        return self.shape.snapshot_geometry()
+
+    def restore_geometry(self, snapshot: Any, dosignal: bool = True) -> None:
+        """Restore the geometry of the shape from a snapshot
+
+        Args:
+            snapshot: Snapshot returned by :py:meth:`snapshot_geometry`
+            dosignal: True to emit the signals emitted when a handle is moved with the
+             mouse, False otherwise
+        """
+        self.shape.restore_geometry(snapshot, dosignal=False)
+        self.set_label_position()
+        plot = self.plot()
+        if dosignal and plot is not None:
+            plot.SIG_ANNOTATION_CHANGED.emit(self)
+            plot.SIG_ITEM_RESIZED.emit(self, 0, 0)
+            plot.SIG_ITEM_HANDLE_MOVED.emit(self)
 
     def move_shape(self, old_pos: QPointF, new_pos: QPointF) -> None:
         """Translate the shape such that old_pos becomes new_pos in axis coordinates

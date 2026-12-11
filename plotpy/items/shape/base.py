@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from guidata.utils.misc import assert_interfaces_valid
 from qwt import QwtPlotItem
@@ -281,7 +281,38 @@ class AbstractShape(QwtPlotItem):
         Args:
             handle: Handle
             pos: Position
-            ctrl: True if <Ctrl> button is being pressed, False otherwise
+            ctrl: True if <Ctrl> button is being pressed, False otherwise. This key
+             may be pressed or released during a drag: a shape which reacts to it
+             should also implement :py:meth:`snapshot_geometry` and
+             :py:meth:`restore_geometry`, to be exactly restored when the drag is
+             undone or redone.
+        """
+        pass
+
+    def snapshot_geometry(self) -> Any | None:
+        """Return a snapshot of the geometry of the shape, if the shape supports it
+
+        When the state of the <Ctrl> key changes during the drag of a handle, undoing
+        or redoing the drag by moving the handle again could not restore the geometry
+        of a shape which reacts to this key: the geometries before and after the drag
+        are restored instead, with :py:meth:`restore_geometry`.
+
+        A shape which does not support it (default) is undone and redone by moving
+        the handle again.
+
+        Returns:
+            Snapshot of the geometry, to be passed to :py:meth:`restore_geometry`,
+             or None if the shape does not support it
+        """
+        return None
+
+    def restore_geometry(self, snapshot: Any, dosignal: bool = True) -> None:
+        """Restore the geometry of the shape from a snapshot
+
+        Args:
+            snapshot: Snapshot returned by :py:meth:`snapshot_geometry`
+            dosignal: True to emit the signals emitted when a handle is moved with the
+             mouse, False otherwise
         """
         pass
 

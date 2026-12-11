@@ -11,7 +11,7 @@ the contrast range stays unchanged.
 
 The `Ctrl` key may be pressed or released during the drag (Issue #105): it is then
 taken into account at each move of the mouse, and the drag is neither frozen nor
-left unfinished.
+left unfinished. Such a drag is undone and redone exactly, with a single undo or redo.
 """
 
 from __future__ import annotations
@@ -288,3 +288,34 @@ def test_other_button_ignored_during_drag(
     release(histogram, 10.0)
     hover(histogram, 5.0)
     check_range(histogram, image, (10.0, 80.0))
+
+
+@pytest.mark.parametrize(
+    "levels, ctrl",
+    [
+        ((20.0, 15.0, 10.0), (False, False, True)),
+        ((20.0, 10.0, 5.0), (True, True, False)),
+        ((20.0, 18.0, 15.0, 12.0, 10.0), (False, True, False, True, False)),
+        ((20.0, 30.0, 60.0), (False, False, True)),
+    ],
+    ids=["Ctrl pressed", "Ctrl released", "Ctrl toggled", "last move refused"],
+)
+def test_undo_redo_after_ctrl_changed_during_drag(
+    contrast: tuple[LevelsHistogram, ImageItem],
+    levels: tuple[float, ...],
+    ctrl: tuple[bool, ...],
+) -> None:
+    """Undoing or redoing a drag during which `Ctrl` was pressed or released restores
+    the exact range before or after the drag, with a single undo or redo, whatever
+    the last move of the drag: moving the bound again could not restore it"""
+    histogram, image = contrast
+    before = histogram.range.get_range()
+    drag(histogram, levels, ctrl=ctrl)
+    after = histogram.range.get_range()
+    assert after != before
+    press_ctrl_key(histogram, QC.Qt.Key.Key_Z)
+    assert histogram.range.get_range() == before
+    assert image.get_lut_range() == pytest.approx(before)
+    press_ctrl_key(histogram, QC.Qt.Key.Key_Y)
+    assert histogram.range.get_range() == after
+    assert image.get_lut_range() == pytest.approx(after)
