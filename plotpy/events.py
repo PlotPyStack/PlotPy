@@ -35,6 +35,7 @@ The following classes are available:
 * :class:`.AutoZoomHandler`: auto zoom handler
 * :class:`.MoveHandler`: move handler
 * :class:`.ObjectHandler`: object handler
+* :class:`.UndoHistory`: history of the actions which can be undone and redone
 * :class:`.RectangularSelectionHandler`: rectangular selection handler
 * :class:`.PointSelectionHandler`: point selection handler
 * :class:`.ZoomRectHandler`: zoom rectangle handler
@@ -73,6 +74,8 @@ Reference
 .. autoclass:: MoveHandler
     :members:
 .. autoclass:: ObjectHandler
+    :members:
+.. autoclass:: UndoHistory
     :members:
 .. autoclass:: RectangularSelectionHandler
     :members:
@@ -1382,6 +1385,59 @@ class UndoGeometry:
         self.obj.restore_geometry(self.after)
 
 
+class UndoHistory:
+    """History of the actions which can be undone and redone.
+
+    The object handlers which handle the drags started with different keyboard
+    modifiers (e.g. the selection tool has one for the multiple selection) share a
+    history, so that their actions are undone and redone in the order they were done.
+    """
+
+    def __init__(self) -> None:
+        self.stack: list[Any] = [None]
+        self.index = 0
+
+    def add(self, action: Any) -> None:
+        """Add an action to the history, forgetting the actions which were undone.
+
+        Args:
+            action: The action to add.
+        """
+        self.stack = self.stack[: self.index + 1]
+        self.stack.append(action)
+        self.index = len(self.stack) - 1
+
+    def undo(self, plot: BasePlot) -> None:
+        """Undo the last action.
+
+        Args:
+            plot: The plot to refresh once the action is undone.
+        """
+        action = self.stack[self.index]
+        if action is not None:
+            if action.is_valid():
+                action.undo()
+                plot.replot()
+            else:
+                self.stack.remove(action)
+            self.index -= 1
+
+    def redo(self, plot: BasePlot) -> None:
+        """Redo the last undone action.
+
+        Args:
+            plot: The plot to refresh once the action is redone.
+        """
+        if self.index < len(self.stack) - 1:
+            action = self.stack[self.index + 1]
+            if action.is_valid():
+                action.redo()
+                plot.replot()
+                self.index += 1
+            else:
+                self.stack.remove(action)
+
+
 class ObjectHandler:
     """Base class for handling objects.
 
@@ -1392,6 +1448,10 @@ class ObjectHandler:
          goes on and ends whatever the keyboard modifiers). (default: QC.Qt.NoModifier)
         start_state: The starting state. (default: 0)
         multiselection: Whether to allow multiple selections. (default: False)
+        undo_history: The history of another handler of the same tool, so that their
+         actions are undone and redone in the order they were done: this handler then
+         leaves the undo and redo keys to the other one. (default: None, i.e. a new
+         history, which this handler undoes and redoes with the keys)
     """
 
     def __init__(
@@ -1401,6 +1461,7 @@ class ObjectHandler:
         mods: QC.Qt.KeyboardModifiers = QC.Qt.NoModifier,
         start_state: int = 0,
         multiselection: bool = False,
+        undo_history: UndoHistory | None = None,
     ) -> None:
         self.multiselection = multiselection
         self.start_state = start_state
@@ -1419,12 +1480,21 @@ class ObjectHandler:
             self.stop_tracking,
             start_state,
         )
-        filter.add_event(
-            start_state, StandardKeyMatch(QG.QKeySequence.Undo), self.undo, start_state
-        )
-        filter.add_event(
-            start_state, StandardKeyMatch(QG.QKeySequence.Redo), self.redo, start_state
-        )
+        if undo_history is None:
+            undo_history = UndoHistory()
+            filter.add_event(
+                start_state,
+                StandardKeyMatch(QG.QKeySequence.Undo),
+                self.undo,
+                start_state,
+            )
+            filter.add_event(
+                start_state,
+                StandardKeyMatch(QG.QKeySequence.Redo),
+                self.redo,
+                start_state,
+            )
+        self.undo_history = undo_history
         self.handle = None  # first mouse position
         self.inside = False
         self.rotate_inside = False  # cas de la rotation avec un point à l'intérieur
@@ -1432,8 +1502,6 @@ class ObjectHandler:
         self.last_pos = None
         self.unselection_pending = None
 
-        self.undo_stack = [None]
-        self.undo_index = 0
         self.first_pos = None
         self.undo_action = None
         # State of the <Ctrl> key and geometry of the active shape during a drag
@@ -1455,11 +1523,19 @@ class ObjectHandler:
         else:
             self._active = weakref.ref(value)
 
+    @property
+    def undo_stack(self) -> list[Any]:
+        """Return the stack of the actions of the undo history"""
+        return self.undo_history.stack
+
+    @property
+    def undo_index(self) -> int:
+        """Return the index in the undo stack of the last action which was done"""
+        return self.undo_history.index
+
     def add_undo_move_action(self, undo_action: Any) -> None:
-        """Add undo action to undo stack"""
-        self.undo_stack = self.undo_stack[: self.undo_index + 1]
-        self.undo_stack.append(undo_action)
-        self.undo_index = len(self.undo_stack) - 1
+        """Add undo action to undo history"""
+        self.undo_history.add(undo_action)
 
     def undo(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Undo the last action.
@@ -1468,14 +1544,7 @@ class ObjectHandler:
             filter: The StatefulEventFilter instance.
             event: The event triggering the undo action.
         """
-        action = self.undo_stack[self.undo_index]
-        if action is not None:
-            if action.is_valid():
-                action.undo()
-                filter.plot.replot()
-            else:
-                self.undo_stack.remove(action)
-            self.undo_index -= 1
+        self.undo_history.undo(filter.plot)
 
     def redo(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Redo the last action.
@@ -1484,14 +1553,7 @@ class ObjectHandler:
             filter: The StatefulEventFilter instance.
             event: The event triggering the redo action.
         """
-        if self.undo_index < len(self.undo_stack) - 1:
-            action = self.undo_stack[self.undo_index + 1]
-            if action.is_valid():
-                action.redo()
-                filter.plot.replot()
-                self.undo_index += 1
-            else:
-                self.undo_stack.remove(action)
+        self.undo_history.redo(filter.plot)
 
     def start_tracking(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Starts tracking the mouse movement for selection and interaction.
@@ -1501,6 +1563,7 @@ class ObjectHandler:
             event: The mouse event.
         """
         plot = filter.plot
+        self.undo_action = None
         self._first_ctrl = None
         self._geometry_before = None
         self._ctrl_changed = False
@@ -1703,7 +1766,10 @@ class ObjectHandler:
             self.undo_action = UndoGeometry(
                 active, self._geometry_before, active.snapshot_geometry()
             )
-        self.add_undo_move_action(self.undo_action)
+        if self.undo_action is not None:
+            # Nothing to undo when the mouse did not move: pushing the action of the
+            # previous drag (or no action at all) would corrupt the undo history
+            self.add_undo_move_action(self.undo_action)
         if self.unselection_pending:
             self.__unselect_objects(filter)
         self._first_ctrl = None

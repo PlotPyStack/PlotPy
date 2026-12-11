@@ -13,6 +13,10 @@ meantime, instead of being frozen or left unfinished.
 A drag during which the state of the `Ctrl` key changed is undone and redone by
 restoring the geometry of the shape (supported by the shapes which `Ctrl` changes the
 resizing of), as moving the handle again could not restore it.
+
+The handlers of the selection tool share one undo history: the drags are undone and
+redone one by one in the order they were done, whatever the modifier keys which
+started them.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from plotpy.events import (
     ObjectHandler,
     StatefulEventFilter,
     UndoGeometry,
+    UndoMoveObject,
     UndoMovePoint,
 )
 from plotpy.items import AnnotatedShape
@@ -558,6 +563,135 @@ def test_undo_redo_of_shape_not_resized_by_ctrl(
     assert tuple(rectangle.points[2]) == pytest.approx((10.0, 10.0), abs=TOL)
     mouse.redo()
     assert tuple(rectangle.points[2]) == pytest.approx((18.0, 18.0), abs=TOL)
+
+
+#: What a drag of a circle takes hold of: one of its handles, or the circle itself
+HANDLE = "handle"
+SHAPE = "shape"
+
+#: Keyboard modifiers at the three points of a path: no `Ctrl`, or `Ctrl` all along
+NO_CTRL = (NO_MOD,) * 3
+CTRL_ALL = (CTRL,) * 3
+
+
+def drag_circle(
+    mouse: Mouse,
+    item: QwtPlotItem,
+    target: str,
+    mods: tuple[QC.Qt.KeyboardModifier, ...],
+) -> None:
+    """Drag a handle of a circle, or the circle itself, by about 8 units to the right,
+    with the keyboard modifiers given for each point of the path"""
+    points = get_points(item)
+    if target == HANDLE:
+        x, y = points[1]
+        path = [(x, y), (x + 4.0, y), (x + 8.0, y)]
+    else:
+        x, y = points[:2].mean(axis=0)
+        path = [(x + 3.0, y + 3.0), (x + 7.0, y + 3.0), (x + 11.0, y + 3.0)]
+    mouse.drag(path, mods)
+
+
+#: Successive drags of a circle: the modifier keys held down when the mouse button is
+#: pressed tell the handler of the selection tool which starts the drag
+SUCCESSIVE_DRAGS = [
+    pytest.param([(HANDLE, NO_CTRL), (SHAPE, CTRL_ALL)], id="handle, shape with Ctrl"),
+    pytest.param([(HANDLE, CTRL_ALL), (SHAPE, NO_CTRL)], id="handle with Ctrl, shape"),
+    pytest.param([(SHAPE, NO_CTRL), (HANDLE, CTRL_ALL)], id="shape, handle with Ctrl"),
+    pytest.param(
+        [(HANDLE, CTRL_PRESSED), (SHAPE, CTRL_ALL)],
+        id="handle with Ctrl pressed, shape with Ctrl",
+    ),
+    pytest.param(
+        [(HANDLE, CTRL_RELEASED), (SHAPE, NO_CTRL)],
+        id="handle with Ctrl released, shape",
+    ),
+    pytest.param(
+        [
+            (HANDLE, NO_CTRL),
+            (HANDLE, CTRL_ALL),
+            (SHAPE, NO_CTRL),
+            (HANDLE, CTRL_PRESSED),
+        ],
+        id="four drags",
+    ),
+]
+
+
+@pytest.mark.parametrize("drags", SUCCESSIVE_DRAGS)
+def test_undo_redo_follow_the_order_of_drags(
+    selection_plot: Callable[..., Mouse],
+    drags: list[tuple[str, tuple[QC.Qt.KeyboardModifier, ...]]],
+) -> None:
+    """The drags are undone and redone one by one in the order they were done,
+    whatever the modifier keys which started them: the handlers of the selection tool
+    share one undo history, instead of each undoing one of its own drags at once"""
+    annotation = make.annotated_circle(-10.0, 0.0, 10.0, 0.0)
+    mouse = selection_plot(annotation)
+    states = [get_points(annotation).copy()]
+    for target, mods in drags:
+        drag_circle(mouse, annotation, target, mods)
+        states.append(get_points(annotation).copy())
+    for state in reversed(states[:-1]):
+        mouse.undo()
+        np.testing.assert_allclose(get_points(annotation), state, rtol=0, atol=TOL)
+    first = get_points(annotation).copy()
+    mouse.undo()
+    np.testing.assert_array_equal(get_points(annotation), first)
+    for state in states[1:]:
+        mouse.redo()
+        np.testing.assert_allclose(get_points(annotation), state, rtol=0, atol=TOL)
+    last = get_points(annotation).copy()
+    mouse.redo()
+    np.testing.assert_array_equal(get_points(annotation), last)
+
+
+def test_new_drag_forgets_the_undone_drags(
+    selection_plot: Callable[..., Mouse],
+) -> None:
+    """A new drag forgets the drags which were undone, whatever the modifier keys
+    which started it or the ones which started the undone drags"""
+    annotation = make.annotated_circle(-10.0, 0.0, 10.0, 0.0)
+    mouse = selection_plot(annotation)
+    initial = get_points(annotation).copy()
+    drag_circle(mouse, annotation, HANDLE, NO_CTRL)
+    after_first = get_points(annotation).copy()
+    drag_circle(mouse, annotation, SHAPE, CTRL_ALL)
+    mouse.undo()
+    np.testing.assert_allclose(get_points(annotation), after_first, rtol=0, atol=TOL)
+    drag_circle(mouse, annotation, SHAPE, NO_CTRL)
+    after_third = get_points(annotation).copy()
+    mouse.redo()
+    np.testing.assert_array_equal(get_points(annotation), after_third)
+    mouse.undo()
+    np.testing.assert_allclose(get_points(annotation), after_first, rtol=0, atol=TOL)
+    mouse.undo()
+    np.testing.assert_allclose(get_points(annotation), initial, rtol=0, atol=TOL)
+
+
+@pytest.mark.parametrize("mods", [NO_MOD, CTRL], ids=["click", "Ctrl+click"])
+def test_click_without_move_leaves_the_undo_history_alone(
+    selection_plot: Callable[..., Mouse],
+    pushed_actions: list[type],
+    mods: QC.Qt.KeyboardModifier,
+) -> None:
+    """Clicking on a shape without moving the mouse adds nothing to the undo history,
+    instead of adding again the previous drag (which would be undone twice) or no
+    action at all (which would prevent undoing anything): the previous drag is undone
+    by a single undo, and there is nothing more to undo"""
+    circle = make.circle(-10.0, 0.0, 10.0, 0.0)
+    mouse = selection_plot(circle)
+    initial = circle.points.copy()
+    drag_circle(mouse, circle, SHAPE, NO_CTRL)
+    x, y = circle.points[:2].mean(axis=0)
+    mouse.press((x + 3.0, y + 3.0), mods)
+    mouse.release((x + 3.0, y + 3.0), mods)
+    assert pushed_actions == [UndoMoveObject]
+    mouse.undo()
+    np.testing.assert_allclose(circle.points, initial, rtol=0, atol=TOL)
+    undone = circle.points.copy()
+    mouse.undo()
+    np.testing.assert_array_equal(circle.points, undone)
 
 
 @pytest.mark.parametrize("factory, path", CTRL_SHAPES)
