@@ -24,7 +24,7 @@ those allowed */
 #else
 #include <fenv.h>
 #endif
-#include <math.h>
+#include <cmath>
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #define isnan(x) _isnan(x)
 #endif
@@ -307,6 +307,18 @@ struct SubSampleInterpolation
     const Array2D<T> &mask;
 };
 
+template <class T, class Scale>
+static bool is_missing_sample(T value, const Scale &)
+{
+    return isnan(value);
+}
+
+template <class T, class D>
+static bool is_missing_sample(T value, const LutScale<T, D> &)
+{
+    return !num_trait<T>::is_integer && !std::isfinite(value);
+}
+
 template <class DEST, class ST, class Scale, class Trans, class Interpolation>
 void _scale_rgb(DEST &dest,
                 Array2D<ST> &src, const Scale &scale, const Trans &tr,
@@ -339,7 +351,7 @@ void _scale_rgb(DEST &dest,
             else
             {
                 val = interpolate(src, tr, p);
-                if (isnan(val))
+                if (is_missing_sample(val, scale))
                 {
                     scale.set_bg(it());
                 }

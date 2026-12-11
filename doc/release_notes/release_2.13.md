@@ -4,4 +4,6 @@
 
 🛠️ Bug fixes:
 
+* **Rendering infinite pixels** — Positive and negative infinity are now drawn like NaN in scalar images: they use the image background instead of appearing as valid low values. This only changes rendering, not the image data or numeric resampling (fixes [Issue #102](https://github.com/PlotPyStack/PlotPy/issues/102)).
+
 * **Images with infinite values** — Images containing infinite values (e.g. the result of a division by an image containing zeros) could not be shown: adding them to a plot failed with `ValueError: cannot convert float NaN to integer`, as their automatic LUT range was infinite, and creating them with outlier elimination (e.g. `make.image(data, eliminate_outliers=0.1)`) failed with `ValueError: autodetected range of [-inf, inf] is not finite`. Infinite values are now ignored, like NaN values, by the automatic LUT range (when creating an image, when setting its data, and with the "Full range" button of the contrast adjustment panel) and by the histogram used for outlier elimination and shown in the contrast adjustment panel. The new `get_finite_range` function of `plotpy.mathutils.arrayfuncs` returns the range of the finite values of an array (fixes [Issue #100](https://github.com/PlotPyStack/PlotPy/issues/100))

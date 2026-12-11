@@ -20,12 +20,28 @@ from qtpy import QtGui as QG
 from qtpy import QtWidgets as QW
 from qwt import QwtScaleMap
 
+from plotpy._scaler import INTERP_NEAREST, _scale_rect
 from plotpy.builder import make
 from plotpy.items import assemble_imageitems
 
 KINDS = ("image", "xyimage", "trimage", "maskedimage", "maskedxyimage")
 DTYPES = (np.uint8, np.uint16, np.int32, np.float32)
 NY, NX = 6, 8
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("background", [None, 99])
+def test_lut_renders_infinite_pixels_like_nan(dtype: type, background: int | None):
+    """Nonfinite samples must not be converted to an index in the colormap."""
+    data = np.array([[np.nan, -np.inf, np.inf, -1.0, 1.0, 4.0]], dtype=dtype)
+    colors = np.array([10, 20, 30], dtype=np.uint32)
+    rect = (0, 0, data.shape[1], 1)
+    destination = np.full(data.shape, 88, dtype=np.uint32)
+    _scale_rect(
+        data, rect, destination, rect, (1.0, 0.0, background, colors), (INTERP_NEAREST,)
+    )
+    missing = 88 if background is None else background
+    np.testing.assert_array_equal(destination, [[missing] * 3 + [10, 20, 30]])
 
 
 def _data(dtype: type) -> np.ndarray:
