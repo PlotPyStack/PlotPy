@@ -111,6 +111,48 @@ def test_builder_image_eliminate_outliers(eliminate_outliers):
         show_items_qtbot([item])
 
 
+def _make_data_with_non_finite_values() -> np.ndarray:
+    """Make data ranging from 0 to 1, with infinite and NaN values"""
+    data = np.linspace(0.0, 1.0, 50 * 50).reshape(50, 50)
+    data[25, :3] = np.inf, -np.inf, np.nan
+    return data
+
+
+@pytest.mark.parametrize("eliminate_outliers", [None, 0.1])
+def test_builder_image_infinite_values(eliminate_outliers):
+    """Infinite values are ignored by the automatic LUT range"""
+    data = _make_data_with_non_finite_values()
+    x = y = np.arange(50.0)
+    with qt_app_context(exec_loop=False):
+        items = [
+            make.image(data, eliminate_outliers=eliminate_outliers),
+            make.maskedxyimage(x, y, data, eliminate_outliers=eliminate_outliers),
+        ]
+        for item in items:
+            vmin, vmax = item.get_lut_range()
+            if eliminate_outliers is None:
+                assert (vmin, vmax) == (0.0, 1.0)
+            else:
+                assert 0.0 <= vmin < vmax <= 1.0
+        show_items_qtbot(items)
+
+
+def test_image_set_data_infinite_values():
+    """Infinite values are ignored by the LUT range when setting data"""
+    data = _make_data_with_non_finite_values()
+    with qt_app_context(exec_loop=False):
+        item = make.image(np.ones_like(data))
+        item.set_data(data)
+        assert item.get_lut_range() == (0.0, 1.0)
+        item.set_zaxis_log_state(True)
+        item.set_data(data)
+        vmin, vmax = item.get_lut_range()
+        assert 0.0 < vmin < vmax == 1.0
+        item.set_zaxis_log_state(False)
+        assert item.get_lut_range() == (0.0, 1.0)
+        show_items_qtbot([item])
+
+
 @pytest.mark.parametrize("lut_range", [None, [0.0, 100.0]])
 def test_builder_image_lut_range(lut_range):
     with qt_app_context(exec_loop=False):
