@@ -47,7 +47,7 @@ from plotpy.interfaces import (
 # do not import rectangleshape from plotpy.items directly
 from plotpy.items.shape.rectangle import RectangleShape
 from plotpy.lutrange import lut_range_threshold
-from plotpy.mathutils.arrayfuncs import get_nan_range
+from plotpy.mathutils.arrayfuncs import get_finite_range, get_nan_range
 from plotpy.mathutils.colormap import FULLRANGE, get_cmap
 from plotpy.styles.image import RawImageParam
 from plotpy.widgets.colormap.widget import EditableColormap
@@ -615,7 +615,7 @@ class BaseImageItem(QwtPlotItem):
                 # The linear LUT range, restored when the log scale is disabled,
                 # is updated as it would have been without the log scale
                 self._lin_lut_range = (
-                    get_nan_range(data) if lut_range is None else tuple(lut_range)
+                    get_finite_range(data) if lut_range is None else tuple(lut_range)
                 )
             if lut_range is None:
                 lut_range = self.get_lut_range_full()
@@ -831,9 +831,9 @@ class BaseImageItem(QwtPlotItem):
         Returns:
             tuple[float, float]: Lut range, tuple(min, max), in data units. When the
             Z-axis log scale is enabled, the minimum is the smallest positive value
-            of the data.
+            of the data. NaN and infinite values are ignored.
         """
-        vmin, vmax = get_nan_range(self.data)
+        vmin, vmax = get_finite_range(self.data)
         if self._is_zaxis_log:
             return self._log_floor, max(vmax, self._log_floor)
         return vmin, vmax
@@ -1480,9 +1480,9 @@ class BaseImageItem(QwtPlotItem):
             return [0], [0, 1]
         if self.histogram_cache is None or nbins != self.histogram_cache[0].shape[0]:
             if True:
-                # Note: np.histogram does not accept data with NaN
+                # Note: np.histogram does not accept data with NaN or infinite values
                 res = np.histogram(
-                    self.data[~np.isnan(self.data)], bins=nbins, range=drange
+                    self.data[np.isfinite(self.data)], bins=nbins, range=drange
                 )
             else:
                 # TODO: _histogram is faster, but caching is buggy in this version

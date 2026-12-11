@@ -14,6 +14,7 @@ The following functions are available:
 * :py:func:`.get_nan_min`
 * :py:func:`.get_nan_max`
 * :py:func:`.get_nan_range`
+* :py:func:`.get_finite_range`
 
 Reference
 ^^^^^^^^^
@@ -21,6 +22,7 @@ Reference
 .. autofunction:: get_nan_min
 .. autofunction:: get_nan_max
 .. autofunction:: get_nan_range
+.. autofunction:: get_finite_range
 """
 
 from __future__ import annotations
@@ -84,3 +86,24 @@ def get_nan_range(data: np.ndarray | np.ma.MaskedArray) -> tuple[float, float]:
         tuple: Minimum and maximum value of data, ignoring NaNs
     """
     return get_nan_min(data), get_nan_max(data)
+
+
+def get_finite_range(data: np.ndarray | np.ma.MaskedArray) -> tuple[float, float]:
+    """Return range of data, i.e. (min, max), ignoring NaNs and infinite values
+
+    Args:
+        data: Data array (or masked array)
+
+    Returns:
+        tuple: Minimum and maximum finite value of data (NaN if data is empty
+         or contains no finite value)
+    """
+    vmin, vmax = get_nan_range(data)
+    if np.isinf(vmin) or np.isinf(vmax):
+        if isinstance(data, np.ma.MaskedArray):
+            data = data.data
+        finite = data[np.isfinite(data)]
+        if finite.size == 0:
+            return float("nan"), float("nan")
+        vmin, vmax = finite.min(), finite.max()
+    return vmin, vmax
