@@ -35,6 +35,7 @@ The following classes are available:
 * :class:`.AutoZoomHandler`: auto zoom handler
 * :class:`.MoveHandler`: move handler
 * :class:`.ObjectHandler`: object handler
+* :class:`.UndoHistory`: history of the actions which can be undone and redone
 * :class:`.RectangularSelectionHandler`: rectangular selection handler
 * :class:`.PointSelectionHandler`: point selection handler
 * :class:`.ZoomRectHandler`: zoom rectangle handler
@@ -74,6 +75,8 @@ Reference
     :members:
 .. autoclass:: ObjectHandler
     :members:
+.. autoclass:: UndoHistory
+    :members:
 .. autoclass:: RectangularSelectionHandler
     :members:
 .. autoclass:: PointSelectionHandler
@@ -95,7 +98,7 @@ from qtpy import QtWidgets as QW
 from plotpy.config import CONF
 from plotpy.constants import SHAPE_Z_OFFSET
 from plotpy.coords import axes_to_canvas, canvas_to_axes
-from plotpy.items import AnnotatedPolygon, Marker, PolygonShape
+from plotpy.items import AbstractShape, AnnotatedPolygon, Marker, PolygonShape
 
 if TYPE_CHECKING:
     from qtpy.QtCore import QPoint
@@ -245,14 +248,15 @@ class MouseEventMatch(EventMatch):
     Args:
         evt_type: event type
         btn: button to match
-        modifiers: keyboard modifiers to match
+        modifiers: keyboard modifiers to match, or None to match any keyboard
+         modifiers
     """
 
     def __init__(
-        self, evt_type: int, btn: int, modifiers: int = QC.Qt.NoModifier
+        self, evt_type: int, btn: int, modifiers: int | None = QC.Qt.NoModifier
     ) -> None:
         super().__init__()
-        assert isinstance(modifiers, (int, QC.Qt.KeyboardModifier))
+        assert modifiers is None or isinstance(modifiers, (int, QC.Qt.KeyboardModifier))
         self.evt_type = evt_type
         self.button = btn
         self.modifiers = modifiers
@@ -269,6 +273,8 @@ class MouseEventMatch(EventMatch):
         """
         if event.type() == self.evt_type:
             if event.button() == self.button:
+                if self.modifiers is None:
+                    return True
                 if self.modifiers != QC.Qt.NoModifier:
                     if (event.modifiers() & self.modifiers) == self.modifiers:
                         return True
@@ -278,8 +284,9 @@ class MouseEventMatch(EventMatch):
 
     def __repr__(self) -> str:
         """Return textual representation"""
-        return "<MouseMatch: {}/ {:08x}:{}>".format(
-            evt_type_to_str(self.evt_type), self.modifiers, buttons_to_str(self.button)
+        modifiers = "any" if self.modifiers is None else f"{self.modifiers:08x}"
+        return "<MouseMatch: {}/ {}:{}>".format(
+            evt_type_to_str(self.evt_type), modifiers, buttons_to_str(self.button)
         )
 
 
@@ -295,6 +302,8 @@ class MouseMoveMatch(MouseEventMatch):
                 self.button != QC.Qt.NoButton
                 and (event.buttons() & self.button == self.button)
             ) or event.buttons() == QC.Qt.NoButton:
+                if self.modifiers is None:
+                    return True
                 if self.modifiers != QC.Qt.NoModifier:
                     if (event.modifiers() & self.modifiers) == self.modifiers:
                         return True
@@ -400,7 +409,7 @@ class StatefulEventFilter(QC.QObject):
         self.cursors: dict[int, QC.Qt.CursorShape] = {}
         self.state = 0
         self.max_state = 0
-        self.events: dict[tuple[str, int, int], EventMatch] = {}
+        self.events: dict[tuple[str, int, int | None], EventMatch] = {}
         self.plot: BasePlot = parent
         self.all_event_types = frozenset()
 
@@ -532,13 +541,15 @@ class StatefulEventFilter(QC.QObject):
         )
 
     def mouse_move(
-        self, btn: int, modifiers: int = QC.Qt.NoModifier
+        self, btn: int, modifiers: int | None = QC.Qt.NoModifier
     ) -> MouseEventMatch:
         """Create a filter for the MouseMove event
 
         Args:
             btn: button to match
-            modifiers: keyboard modifiers to match
+            modifiers: keyboard modifiers to match, or None to match any keyboard
+             modifiers (e.g. to keep tracking a drag when the user presses or
+             releases a modifier key)
 
         Returns:
             An instance of MouseEventMatch that matches the MouseMove event
@@ -549,13 +560,15 @@ class StatefulEventFilter(QC.QObject):
         )
 
     def mouse_release(
-        self, btn: int, modifiers: int = QC.Qt.NoModifier
+        self, btn: int, modifiers: int | None = QC.Qt.NoModifier
     ) -> MouseEventMatch:
         """Create a filter for the MouseRelease event
 
         Args:
             btn: The button to match
-            modifiers: The keyboard modifiers to match
+            modifiers: The keyboard modifiers to match, or None to match any
+             keyboard modifiers (e.g. to end a drag whatever the modifier keys
+             pressed or released since its start)
 
         Returns:
             An instance of MouseEventMatch that matches the MouseRelease event
@@ -1336,15 +1349,109 @@ class UndoRotatePoint(UndoMoveObject):
         self.obj.rotate_local_shape(pos2, pos1)
 
 
+class UndoGeometry:
+    """Class to handle undo/redo events for dragging a handle, by restoring the
+    geometry of the shape.
+
+    It replaces :py:class:`UndoMovePoint` when the state of the <Ctrl> key changed
+    during the drag: moving the handle again can't restore a geometry which was
+    changed under different states of this key.
+
+    Args:
+        obj: The shape which was dragged.
+        before: The geometry of the shape before the drag.
+        after: The geometry of the shape after the drag.
+    """
+
+    def __init__(self, obj: AbstractShape, before: Any, after: Any) -> None:
+        self.obj = obj
+        self.before = before
+        self.after = after
+
+    def is_valid(self) -> bool:
+        """Check if the object is valid.
+
+        Returns:
+            True if the object is valid, False otherwise.
+        """
+        return self.obj.plot() is not None
+
+    def undo(self) -> None:
+        """Undo the action."""
+        self.obj.restore_geometry(self.before)
+
+    def redo(self) -> None:
+        """Redo the action."""
+        self.obj.restore_geometry(self.after)
+
+
+class UndoHistory:
+    """History of the actions which can be undone and redone.
+
+    The object handlers which handle the drags started with different keyboard
+    modifiers (e.g. the selection tool has one for the multiple selection) share a
+    history, so that their actions are undone and redone in the order they were done.
+    """
+
+    def __init__(self) -> None:
+        self.stack: list[Any] = [None]
+        self.index = 0
+
+    def add(self, action: Any) -> None:
+        """Add an action to the history, forgetting the actions which were undone.
+
+        Args:
+            action: The action to add.
+        """
+        self.stack = self.stack[: self.index + 1]
+        self.stack.append(action)
+        self.index = len(self.stack) - 1
+
+    def undo(self, plot: BasePlot) -> None:
+        """Undo the last action.
+
+        Args:
+            plot: The plot to refresh once the action is undone.
+        """
+        action = self.stack[self.index]
+        if action is not None:
+            if action.is_valid():
+                action.undo()
+                plot.replot()
+            else:
+                self.stack.remove(action)
+            self.index -= 1
+
+    def redo(self, plot: BasePlot) -> None:
+        """Redo the last undone action.
+
+        Args:
+            plot: The plot to refresh once the action is redone.
+        """
+        if self.index < len(self.stack) - 1:
+            action = self.stack[self.index + 1]
+            if action.is_valid():
+                action.redo()
+                plot.replot()
+                self.index += 1
+            else:
+                self.stack.remove(action)
+
+
 class ObjectHandler:
     """Base class for handling objects.
 
     Args:
         filter: The StatefulEventFilter instance.
         btn: The mouse button to match.
-        mods: The keyboard modifiers to match. (default: QC.Qt.NoModifier)
+        mods: The keyboard modifiers to match to start the drag (once started, it
+         goes on and ends whatever the keyboard modifiers). (default: QC.Qt.NoModifier)
         start_state: The starting state. (default: 0)
         multiselection: Whether to allow multiple selections. (default: False)
+        undo_history: The history of another handler of the same tool, so that their
+         actions are undone and redone in the order they were done: this handler then
+         leaves the undo and redo keys to the other one. (default: None, i.e. a new
+         history, which this handler undoes and redoes with the keys)
     """
 
     def __init__(
@@ -1354,27 +1461,40 @@ class ObjectHandler:
         mods: QC.Qt.KeyboardModifiers = QC.Qt.NoModifier,
         start_state: int = 0,
         multiselection: bool = False,
+        undo_history: UndoHistory | None = None,
     ) -> None:
         self.multiselection = multiselection
         self.start_state = start_state
         self.state0 = filter.add_event(
             start_state, filter.mouse_press(btn, mods), self.start_tracking
         )
+        # Only the press is matched against the modifiers, which tells apart the
+        # handlers sharing the same button: the drag then goes on, and ends,
+        # whatever the modifier keys pressed or released in the meantime.
         filter.add_event(
-            self.state0, filter.mouse_move(btn, mods), self.move, self.state0
+            self.state0, filter.mouse_move(btn, None), self.move, self.state0
         )
         filter.add_event(
             self.state0,
-            filter.mouse_release(btn, mods),
+            filter.mouse_release(btn, None),
             self.stop_tracking,
             start_state,
         )
-        filter.add_event(
-            start_state, StandardKeyMatch(QG.QKeySequence.Undo), self.undo, start_state
-        )
-        filter.add_event(
-            start_state, StandardKeyMatch(QG.QKeySequence.Redo), self.redo, start_state
-        )
+        if undo_history is None:
+            undo_history = UndoHistory()
+            filter.add_event(
+                start_state,
+                StandardKeyMatch(QG.QKeySequence.Undo),
+                self.undo,
+                start_state,
+            )
+            filter.add_event(
+                start_state,
+                StandardKeyMatch(QG.QKeySequence.Redo),
+                self.redo,
+                start_state,
+            )
+        self.undo_history = undo_history
         self.handle = None  # first mouse position
         self.inside = False
         self.rotate_inside = False  # cas de la rotation avec un point à l'intérieur
@@ -1382,10 +1502,12 @@ class ObjectHandler:
         self.last_pos = None
         self.unselection_pending = None
 
-        self.undo_stack = [None]
-        self.undo_index = 0
         self.first_pos = None
         self.undo_action = None
+        # State of the <Ctrl> key and geometry of the active shape during a drag
+        self._first_ctrl: bool | None = None
+        self._geometry_before: Any | None = None
+        self._ctrl_changed = False
 
     @property
     def active(self) -> Any:
@@ -1401,11 +1523,19 @@ class ObjectHandler:
         else:
             self._active = weakref.ref(value)
 
+    @property
+    def undo_stack(self) -> list[Any]:
+        """Return the stack of the actions of the undo history"""
+        return self.undo_history.stack
+
+    @property
+    def undo_index(self) -> int:
+        """Return the index in the undo stack of the last action which was done"""
+        return self.undo_history.index
+
     def add_undo_move_action(self, undo_action: Any) -> None:
-        """Add undo action to undo stack"""
-        self.undo_stack = self.undo_stack[: self.undo_index + 1]
-        self.undo_stack.append(undo_action)
-        self.undo_index = len(self.undo_stack) - 1
+        """Add undo action to undo history"""
+        self.undo_history.add(undo_action)
 
     def undo(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Undo the last action.
@@ -1414,14 +1544,7 @@ class ObjectHandler:
             filter: The StatefulEventFilter instance.
             event: The event triggering the undo action.
         """
-        action = self.undo_stack[self.undo_index]
-        if action is not None:
-            if action.is_valid():
-                action.undo()
-                filter.plot.replot()
-            else:
-                self.undo_stack.remove(action)
-            self.undo_index -= 1
+        self.undo_history.undo(filter.plot)
 
     def redo(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Redo the last action.
@@ -1430,14 +1553,7 @@ class ObjectHandler:
             filter: The StatefulEventFilter instance.
             event: The event triggering the redo action.
         """
-        if self.undo_index < len(self.undo_stack) - 1:
-            action = self.undo_stack[self.undo_index + 1]
-            if action.is_valid():
-                action.redo()
-                filter.plot.replot()
-                self.undo_index += 1
-            else:
-                self.undo_stack.remove(action)
+        self.undo_history.redo(filter.plot)
 
     def start_tracking(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Starts tracking the mouse movement for selection and interaction.
@@ -1447,6 +1563,10 @@ class ObjectHandler:
             event: The mouse event.
         """
         plot = filter.plot
+        self.undo_action = None
+        self._first_ctrl = None
+        self._geometry_before = None
+        self._ctrl_changed = False
         self.inside = False
         self.rotate_inside = False
         self.active = None
@@ -1602,6 +1722,7 @@ class ObjectHandler:
             self.undo_action = UndoMoveObject(self.active, event.pos(), self.first_pos)
         else:
             ctrl = event.modifiers() & QC.Qt.ControlModifier == QC.Qt.ControlModifier
+            self.__track_ctrl_state(ctrl)
             self.active.move_local_point_to(self.handle, event.pos(), ctrl)
             self.undo_action = UndoMovePoint(
                 self.active, self.first_pos, event.pos(), self.handle, ctrl
@@ -1610,6 +1731,23 @@ class ObjectHandler:
         # Images are drawn again without being rendered, unless they are moved
         filter.plot.replot_overlays()
 
+    def __track_ctrl_state(self, ctrl: bool) -> None:
+        """Track the state of the <Ctrl> key while a handle is dragged.
+
+        The geometry of the active shape is saved before its first move, and a
+        change of the state of the <Ctrl> key is noted, so that the drag can be
+        undone exactly when it stops (see :py:meth:`stop_tracking`).
+
+        Args:
+            ctrl: True if the <Ctrl> key is pressed, False otherwise.
+        """
+        if self._first_ctrl is None:
+            self._first_ctrl = ctrl
+            if isinstance(self.active, AbstractShape):
+                self._geometry_before = self.active.snapshot_geometry()
+        elif ctrl != self._first_ctrl:
+            self._ctrl_changed = True
+
     def stop_tracking(self, filter: StatefulEventFilter, event: QC.QEvent) -> None:
         """Stop tracking the object.
 
@@ -1617,9 +1755,26 @@ class ObjectHandler:
             filter: The StatefulEventFilter instance.
             event: The mouse event.
         """
-        self.add_undo_move_action(self.undo_action)
+        active = self.active
+        if (
+            self._ctrl_changed
+            and self._geometry_before is not None
+            and active is not None
+        ):
+            # Moving the handle again can't restore a geometry which was changed
+            # under different states of the <Ctrl> key
+            self.undo_action = UndoGeometry(
+                active, self._geometry_before, active.snapshot_geometry()
+            )
+        if self.undo_action is not None:
+            # Nothing to undo when the mouse did not move: pushing the action of the
+            # previous drag (or no action at all) would corrupt the undo history
+            self.add_undo_move_action(self.undo_action)
         if self.unselection_pending:
             self.__unselect_objects(filter)
+        self._first_ctrl = None
+        self._geometry_before = None
+        self._ctrl_changed = False
         self.handle = None
         self.active = None
         self.inside = False

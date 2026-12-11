@@ -367,6 +367,28 @@ class EllipseShape(PolygonShape):
             delta = (nx, ny) - self.points.mean(axis=0)
             self.points += delta
 
+    def snapshot_geometry(self) -> np.ndarray:
+        """Return a snapshot of the geometry of the shape
+
+        Returns:
+            Copy of the points of the shape
+        """
+        return self.points.copy()
+
+    def restore_geometry(self, snapshot: np.ndarray, dosignal: bool = True) -> None:
+        """Restore the geometry of the shape from a snapshot
+
+        Args:
+            snapshot: Snapshot returned by :py:meth:`snapshot_geometry`
+            dosignal: True to emit the signals emitted when a handle is moved with the
+             mouse, False otherwise
+        """
+        self.set_points(snapshot)
+        plot = self.plot()
+        if dosignal and plot is not None:
+            plot.SIG_ITEM_RESIZED.emit(self, 0, 0)
+            plot.SIG_ITEM_HANDLE_MOVED.emit(self)
+
     def __reduce__(self) -> tuple:
         """Return a tuple used by pickle"""
         state = (self.shapeparam, self.points, self.z())
