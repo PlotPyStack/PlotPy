@@ -52,7 +52,9 @@ from .label import (
     XRangeComputation,
     YRangeComputation,
     RangeComputation2d,
+    RangeBoundsInfo,
     RangeInfo,
+    RangeInfoLabel,
     SelectedLegendBoxItem,
 )
 from .polygonmap import PolygonMapItem

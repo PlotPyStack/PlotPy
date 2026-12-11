@@ -97,5 +97,7 @@ The following label items are available:
 * :py:class:`.SelectedLegendBoxItem`
 * :py:class:`.XRangeComputation`
 * :py:class:`.YRangeComputation`
+* :py:class:`.RangeBoundsInfo`
 * :py:class:`.RangeComputation2d`
 * :py:class:`.DataInfoLabel`
+* :py:class:`.RangeInfoLabel`

@@ -1228,6 +1228,20 @@ msgstr "Curseur croix"
 msgid "Signal statistics"
 msgstr "Statistiques du signal"
 
+#, python-format
+msgid "Samples in range: %d"
+msgstr "Échantillons dans l'intervalle : %d"
+
+#, python-format
+msgid "∆x<sub>samples</sub>=%g"
+msgstr "∆x<sub>échantillons</sub>=%g"
+
+msgid "No sample in range"
+msgstr "Aucun échantillon dans l'intervalle"
+
+msgid "X-range"
+msgstr "Intervalle en X"
+
 msgid "Y-range"
 msgstr "Intervalle en Y"
 
