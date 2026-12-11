@@ -14,6 +14,7 @@ plotpy.widgets.label
 from __future__ import annotations
 
 import re
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -1066,7 +1067,9 @@ class XRangeComputation(ObjectInfo):
         function: callback function to compute the text to be displayed depending on the
          range and eventually the curve data. Input arguments are x, y arrays
         (extraction of associated curve data corresponding to the `rangeselection`
-        X-axis range).
+        X-axis range). When the range contains no sample, these arrays contain a
+        single NaN value, and the `RuntimeWarning` warnings emitted by the function
+        (e.g. "All-NaN slice encountered") are ignored.
     """
 
     def __init__(
@@ -1112,8 +1115,11 @@ class XRangeComputation(ObjectInfo):
             else:
                 vectors.append(vector[i0:i1])
 
-        # Get result from function
-        result = self.func(*vectors)
+        # Get result from function: statistics of NaN-only data (range without
+        # sample, or curve without finite value in the range) are NaN, as expected
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            result = self.func(*vectors)
 
         # Format values considering datetime axis
         plot = self.curve.plot()
