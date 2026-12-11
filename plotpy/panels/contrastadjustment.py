@@ -551,8 +551,8 @@ class ContrastAdjustment(PanelWidget):
             icon=get_icon("eliminate_outliers.svg"),
             triggered=self.eliminate_outliers,
             tip=_(
-                "Eliminate outliers from the image's display range, "
-                "based on a percentage of the data range"
+                "Adjust contrast by clipping a percentage of the histogram mass "
+                "at both ends, without changing the image data"
             ),
         )
         setrange_ac = create_action(
