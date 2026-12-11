@@ -245,14 +245,15 @@ class MouseEventMatch(EventMatch):
     Args:
         evt_type: event type
         btn: button to match
-        modifiers: keyboard modifiers to match
+        modifiers: keyboard modifiers to match, or None to match any keyboard
+         modifiers
     """
 
     def __init__(
-        self, evt_type: int, btn: int, modifiers: int = QC.Qt.NoModifier
+        self, evt_type: int, btn: int, modifiers: int | None = QC.Qt.NoModifier
     ) -> None:
         super().__init__()
-        assert isinstance(modifiers, (int, QC.Qt.KeyboardModifier))
+        assert modifiers is None or isinstance(modifiers, (int, QC.Qt.KeyboardModifier))
         self.evt_type = evt_type
         self.button = btn
         self.modifiers = modifiers
@@ -269,6 +270,8 @@ class MouseEventMatch(EventMatch):
         """
         if event.type() == self.evt_type:
             if event.button() == self.button:
+                if self.modifiers is None:
+                    return True
                 if self.modifiers != QC.Qt.NoModifier:
                     if (event.modifiers() & self.modifiers) == self.modifiers:
                         return True
@@ -278,8 +281,9 @@ class MouseEventMatch(EventMatch):
 
     def __repr__(self) -> str:
         """Return textual representation"""
-        return "<MouseMatch: {}/ {:08x}:{}>".format(
-            evt_type_to_str(self.evt_type), self.modifiers, buttons_to_str(self.button)
+        modifiers = "any" if self.modifiers is None else f"{self.modifiers:08x}"
+        return "<MouseMatch: {}/ {}:{}>".format(
+            evt_type_to_str(self.evt_type), modifiers, buttons_to_str(self.button)
         )
 
 
@@ -295,6 +299,8 @@ class MouseMoveMatch(MouseEventMatch):
                 self.button != QC.Qt.NoButton
                 and (event.buttons() & self.button == self.button)
             ) or event.buttons() == QC.Qt.NoButton:
+                if self.modifiers is None:
+                    return True
                 if self.modifiers != QC.Qt.NoModifier:
                     if (event.modifiers() & self.modifiers) == self.modifiers:
                         return True
@@ -400,7 +406,7 @@ class StatefulEventFilter(QC.QObject):
         self.cursors: dict[int, QC.Qt.CursorShape] = {}
         self.state = 0
         self.max_state = 0
-        self.events: dict[tuple[str, int, int], EventMatch] = {}
+        self.events: dict[tuple[str, int, int | None], EventMatch] = {}
         self.plot: BasePlot = parent
         self.all_event_types = frozenset()
 
@@ -532,13 +538,15 @@ class StatefulEventFilter(QC.QObject):
         )
 
     def mouse_move(
-        self, btn: int, modifiers: int = QC.Qt.NoModifier
+        self, btn: int, modifiers: int | None = QC.Qt.NoModifier
     ) -> MouseEventMatch:
         """Create a filter for the MouseMove event
 
         Args:
             btn: button to match
-            modifiers: keyboard modifiers to match
+            modifiers: keyboard modifiers to match, or None to match any keyboard
+             modifiers (e.g. to keep tracking a drag when the user presses or
+             releases a modifier key)
 
         Returns:
             An instance of MouseEventMatch that matches the MouseMove event
@@ -549,13 +557,15 @@ class StatefulEventFilter(QC.QObject):
         )
 
     def mouse_release(
-        self, btn: int, modifiers: int = QC.Qt.NoModifier
+        self, btn: int, modifiers: int | None = QC.Qt.NoModifier
     ) -> MouseEventMatch:
         """Create a filter for the MouseRelease event
 
         Args:
             btn: The button to match
-            modifiers: The keyboard modifiers to match
+            modifiers: The keyboard modifiers to match, or None to match any
+             keyboard modifiers (e.g. to end a drag whatever the modifier keys
+             pressed or released since its start)
 
         Returns:
             An instance of MouseEventMatch that matches the MouseRelease event
@@ -1342,7 +1352,8 @@ class ObjectHandler:
     Args:
         filter: The StatefulEventFilter instance.
         btn: The mouse button to match.
-        mods: The keyboard modifiers to match. (default: QC.Qt.NoModifier)
+        mods: The keyboard modifiers to match to start the drag (once started, it
+         goes on and ends whatever the keyboard modifiers). (default: QC.Qt.NoModifier)
         start_state: The starting state. (default: 0)
         multiselection: Whether to allow multiple selections. (default: False)
     """
@@ -1360,12 +1371,15 @@ class ObjectHandler:
         self.state0 = filter.add_event(
             start_state, filter.mouse_press(btn, mods), self.start_tracking
         )
+        # Only the press is matched against the modifiers, which tells apart the
+        # handlers sharing the same button: the drag then goes on, and ends,
+        # whatever the modifier keys pressed or released in the meantime.
         filter.add_event(
-            self.state0, filter.mouse_move(btn, mods), self.move, self.state0
+            self.state0, filter.mouse_move(btn, None), self.move, self.state0
         )
         filter.add_event(
             self.state0,
-            filter.mouse_release(btn, mods),
+            filter.mouse_release(btn, None),
             self.stop_tracking,
             start_state,
         )
