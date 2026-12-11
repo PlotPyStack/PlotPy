@@ -2,6 +2,10 @@
 
 ## PlotPy Version 2.13.0 ##
 
+✨ New features:
+
+* **Symmetric contrast range adjustment** — In the contrast adjustment panel, holding down the `Ctrl` key while dragging a bound of the contrast range now expands or shrinks the range symmetrically around its center, which stays unchanged: the contrast can be widened or narrowed around a level of interest in a single gesture, as `Ctrl`-dragging a handle of a circle or an ellipse changes its size without moving its center. Dragging a bound without `Ctrl`, or the middle handle, still moves this bound only, or the whole range. Such a drag is refused when the bounds would meet or cross each other, or, with the Z-axis logarithmic scale, when a bound would become lower than or equal to zero: the range keeps its last valid value (closes [Issue #104](https://github.com/PlotPyStack/PlotPy/issues/104))
+
 🛠️ Bug fixes:
 
 * **Rendering infinite pixels** — Positive and negative infinity are now drawn like NaN in scalar images: they use the image background instead of appearing as valid low values. This only changes rendering, not the image data or numeric resampling (fixes [Issue #102](https://github.com/PlotPyStack/PlotPy/issues/102)).
