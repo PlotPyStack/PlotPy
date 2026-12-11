@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import qtpy.QtCore as QC
 from guidata.qthelpers import exec_dialog, qt_app_context
 
+from plotpy.builder import make
 from plotpy.coords import canvas_to_axes
 from plotpy.interfaces.items import ICurveItemType
 from plotpy.tests.unit.utils import (
@@ -22,9 +25,54 @@ if TYPE_CHECKING:
     from plotpy.items.curve.base import CurveItem
 
 
-from plotpy.items import DataInfoLabel, XRangeSelection
+from plotpy.items import DataInfoLabel, XRangeComputation, XRangeSelection
 from plotpy.tools import CurveStatsTool
 from plotpy.tools.selection import SelectTool
+
+
+def get_runtime_warnings(caught: list[warnings.WarningMessage]) -> list[str]:
+    """Return the messages of the recorded `RuntimeWarning` warnings"""
+    return [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+def test_curve_stat_tool_click_without_drag():
+    """Test the curve stats tool when clicking without dragging.
+
+    The X range has a zero width and contains no sample: its statistics are NaN, and
+    drawing them must not emit `RuntimeWarning` warnings.
+    """
+    with qt_app_context(exec_loop=False):
+        win, _tool = create_window(CurveStatsTool)
+        win.show()
+        plot = win.manager.get_plot()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            drag_mouse(win, np.array([0.5]), np.array([0.5]))
+            plot.canvas().grab()  # Draws the statistics label
+        assert not get_runtime_warnings(caught)
+        labels = [item for item in plot.get_items() if isinstance(item, DataInfoLabel)]
+        assert "nan" in labels[-1].get_plain_text()
+        exec_dialog(win)
+
+
+@pytest.mark.parametrize(
+    "xmin, xmax", [(20.0, 30.0), (2.5, 3.5)], ids=["outside_curve", "nan_values"]
+)
+def test_xrange_computation_without_finite_value(xmin: float, xmax: float) -> None:
+    """Test the X-range statistics of a range without finite Y value."""
+    with qt_app_context(exec_loop=False):
+        x = np.linspace(0.0, 10.0, 101)
+        y = np.where((x > 2.0) & (x < 4.0), np.nan, np.sin(x))
+        curve = make.curve(x, y)
+        xrange = XRangeSelection(xmin, xmax)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            texts = [
+                XRangeComputation(label, curve, xrange, function).get_text()
+                for label, function in CurveStatsTool.LABELFUNCS
+            ]
+        assert not get_runtime_warnings(caught)
+        assert texts[1] == "nan &lt; y &lt; nan"
 
 
 def test_curve_stat_tool():
