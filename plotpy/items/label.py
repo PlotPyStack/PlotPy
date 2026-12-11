@@ -1097,15 +1097,31 @@ class XRangeComputation(ObjectInfo):
         """
         self.curve = curve
 
-    def get_text(self) -> str:
-        """Return the text to be displayed"""
+    def __get_range_indices(self, xdata: np.ndarray) -> tuple[int, int]:
+        """Return the indices delimiting the curve samples inside the range
+
+        Args:
+            xdata: X data of the curve
+
+        Returns:
+            Tuple (i0, i1) such that `xdata[i0:i1]` are the samples inside the range
+        """
         x0, x1 = self.range.get_range()
-        data = self.curve.get_data()
-        xdata = data[0]
         i0 = xdata.searchsorted(x0)
         i1 = xdata.searchsorted(x1)
         if i0 > i1:
             i0, i1 = i1, i0
+        return i0, i1
+
+    def has_samples(self) -> bool:
+        """Return True if the curve has at least one sample inside the range"""
+        i0, i1 = self.__get_range_indices(self.curve.get_data()[0])
+        return i1 > i0
+
+    def get_text(self) -> str:
+        """Return the text to be displayed"""
+        data = self.curve.get_data()
+        i0, i1 = self.__get_range_indices(data[0])
         vectors = []
         for vector in data:
             if vector is None:
@@ -1148,6 +1164,61 @@ class XRangeComputation(ObjectInfo):
 
 
 RangeComputation = XRangeComputation  # For backward compatibility
+
+
+class RangeBoundsInfo(ObjectInfo):
+    """ObjectInfo showing values computed from the bounds of a range selection
+
+    Unlike :py:class:`.XRangeComputation`, the values do not depend on any curve
+    data: they are computed from the positions of the cursors of the range only.
+
+    Args:
+        label: formatted string
+        rangeselection: `XRangeSelection` or `YRangeSelection` object
+        function: callback function computing the values used to format the label.
+         Input arguments are the minimum and maximum bounds of the range (sorted).
+         Default function is `lambda vmin, vmax: (vmin, vmax)`.
+
+    .. note::
+
+        On a datetime axis, the values equal to one of the bounds are formatted as
+        dates, the other values (e.g. the width of the range) are left unchanged.
+    """
+
+    def __init__(
+        self,
+        label: str,
+        rangeselection: XRangeSelection | YRangeSelection,
+        function: Callable | None = None,
+    ) -> None:
+        self.label = str(label)
+        self.range = rangeselection
+        if function is None:
+
+            def function(vmin, vmax):
+                return vmin, vmax
+
+        self.func = function
+
+    def get_text(self) -> str:
+        """Return the text to be displayed"""
+        vmin, vmax = sorted(self.range.get_range())
+        result = self.func(vmin, vmax)
+        plot = self.range.plot()
+        if plot is not None:
+            if isinstance(self.range, XRangeSelection):
+                axis_id = self.range.xAxis()
+            else:
+                axis_id = self.range.yAxis()
+
+            def is_bound(val, _idx):
+                return val in (vmin, vmax)
+
+            label, result = self._format_values_for_datetime_axis(
+                plot, axis_id, self.label, result, is_bound
+            )
+            return label % result
+        return self.label % result
 
 
 class YRangeComputation(ObjectInfo):
@@ -1219,21 +1290,35 @@ class DataInfoLabel(LabelItem):
     Args:
         labelparam: Label parameters
         info: List of objects implementing the ``get_text`` method
+        empty_text: Text displayed below the title, instead of the values, when no
+         :py:class:`.XRangeComputation` of the label has a curve sample inside its
+         range (the functions of the computations are then not evaluated). Default
+         is None: the values are always displayed.
     """
 
     __implements__ = (IBasePlotItem,)
 
     def __init__(
-        self, labelparam: LabelParam | None = None, info: list[Any] | None = None
+        self,
+        labelparam: LabelParam | None = None,
+        info: list[Any] | None = None,
+        empty_text: str | None = None,
     ) -> None:
         super().__init__(None, labelparam)
         if isinstance(info, ObjectInfo):
             info = [info]
         self.info = info
+        self.empty_text = empty_text
 
     def __reduce__(self) -> tuple[type, tuple]:
         """Return a tuple containing the constructor and its arguments"""
-        return (self.__class__, (self.labelparam, self.info))
+        return (self.__class__, (self.labelparam, self.info, self.empty_text))
+
+    def has_no_sample(self) -> bool:
+        """Return True if the label computes values from curve samples, and if
+        none of its curves has a sample inside the range"""
+        computations = [i for i in self.info if isinstance(i, XRangeComputation)]
+        return bool(computations) and not any(c.has_samples() for c in computations)
 
     def types(self) -> tuple[type[IItemType], ...]:
         """Returns a group or category for this item.
@@ -1251,6 +1336,125 @@ class DataInfoLabel(LabelItem):
             text = ["<b>%s</b>" % title]
         else:
             text = []
-        for info in self.info:
-            text.append(info.get_text())
+        if self.empty_text is not None and self.has_no_sample():
+            text.append(self.empty_text)
+        else:
+            for info in self.info:
+                text.append(info.get_text())
         self.set_text("<br/>".join(text))
+
+
+class RangeInfoLabel(DataInfoLabel):
+    """Label item displaying informations relative to a range selection, and
+    attached to it
+
+    The label follows the range selection when it is moved or resized: it is
+    centered on an `XRangeSelection` at the bottom of the canvas, or on a
+    `YRangeSelection` at the right of the canvas, and it is kept inside the canvas.
+    Moving the label changes its offset relative to this position. The label is not
+    drawn when the range selection is no longer attached to a plot.
+
+    Args:
+        labelparam: Label parameters (the anchor is used as the attachment point of
+         the text rectangle, e.g. "B" for an `XRangeSelection`)
+        info: List of objects implementing the ``get_text`` method
+        rangeselection: `XRangeSelection` or `YRangeSelection` object
+    """
+
+    def __init__(
+        self,
+        labelparam: LabelParam | None = None,
+        info: list[Any] | None = None,
+        rangeselection: XRangeSelection | YRangeSelection | None = None,
+    ) -> None:
+        super().__init__(labelparam, info)
+        self.range = rangeselection
+
+    def __reduce__(self) -> tuple[type, tuple]:
+        """Return a tuple containing the constructor and its arguments"""
+        return (self.__class__, (self.labelparam, self.info, self.range))
+
+    def __is_attached_to_range(self) -> bool:
+        """Return True if the label position follows its range selection"""
+        return self.range is not None and self.G in ANCHORS
+
+    def get_origin(
+        self,
+        xMap: qwt.scale_map.QwtScaleMap,
+        yMap: qwt.scale_map.QwtScaleMap,
+        canvasRect: QC.QRectF,
+    ) -> tuple[float, float]:
+        """Return the origin of the text rectangle
+
+        Args:
+            xMap: X axis scale map
+            yMap: Y axis scale map
+            canvasRect: Canvas rectangle
+
+        Returns:
+            tuple: Tuple with two elements: (x, y)
+        """
+        if not self.__is_attached_to_range():
+            return super().get_origin(xMap, yMap, canvasRect)
+        vmin, vmax = self.range.get_range()
+        center = 0.5 * (vmin + vmax)
+        if isinstance(self.range, XRangeSelection):
+            return xMap.transform(center), canvasRect.bottom()
+        return canvasRect.right(), yMap.transform(center)
+
+    def get_top_left(
+        self,
+        xMap: qwt.scale_map.QwtScaleMap,
+        yMap: qwt.scale_map.QwtScaleMap,
+        canvasRect: QC.QRectF,
+    ) -> tuple[float, float]:
+        """Return the top left corner of the text rectangle
+
+        Args:
+            xMap: X axis scale map
+            yMap: Y axis scale map
+            canvasRect: Canvas rectangle
+
+        Returns:
+            tuple: Tuple with two elements: (x, y)
+        """
+        x, y = super().get_top_left(xMap, yMap, canvasRect)
+        if self.__is_attached_to_range():
+            # Keep the label visible when the range is partly outside the canvas
+            rect = self.get_text_rect()
+            x = max(canvasRect.left(), min(x, canvasRect.right() - rect.width()))
+            y = max(canvasRect.top(), min(y, canvasRect.bottom() - rect.height()))
+        return x, y
+
+    def hit_test(self, pos: QPointF) -> tuple[float, float, bool, None]:
+        """Return a tuple (distance, attach point, inside, other_object)
+
+        Args:
+            pos: Position
+
+        Returns:
+            tuple: Tuple with four elements: (distance, attach point, inside,
+             other_object), as for the other label items.
+        """
+        if self.range is not None and self.range.plot() is None:
+            return 1000.0, None, False, None
+        return super().hit_test(pos)
+
+    def draw(
+        self,
+        painter: QPainter,
+        xMap: qwt.scale_map.QwtScaleMap,
+        yMap: qwt.scale_map.QwtScaleMap,
+        canvasRect: QRectF,
+    ) -> None:
+        """Draw the item
+
+        Args:
+            painter: Painter
+            xMap: X axis scale map
+            yMap: Y axis scale map
+            canvasRect: Canvas rectangle
+        """
+        if self.range is not None and self.range.plot() is None:
+            return
+        super().draw(painter, xMap, yMap, canvasRect)

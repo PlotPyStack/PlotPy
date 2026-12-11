@@ -29,8 +29,10 @@ from plotpy.items import (
     ImageItem,
     LabelItem,
     LegendBoxItem,
+    RangeBoundsInfo,
     RangeComputation2d,
     RangeInfo,
+    RangeInfoLabel,
     RectangleShape,
     SelectedLegendBoxItem,
     XRangeComputation,
@@ -137,22 +139,15 @@ class LabelBuilder:
         else:
             return SelectedLegendBoxItem(param, restrict_items)
 
-    def info_label(
-        self,
-        anchor: str,
-        comps: list[XRangeSelection] | list[YRangeSelection],
-        title: str | None = None,
-    ) -> DataInfoLabel:
-        """Make an info label `plot item`
+    def __make_info_label_param(self, anchor: str, title: str | None) -> LabelParam:
+        """Return the parameters of an info label
 
         Args:
             anchor: anchor position. See :py:class:`.LabelParam` for details
-            comps: list of :py:class:`.label.XRangeComputation` or
-             :py:class:`.label.YRangeComputation` objects
             title: label name. Default is None
 
         Returns:
-            :py:class:`.DataInfoLabel` object
+            Label parameters
         """
         basename = _("Computation")
         param = LabelParam(basename, icon="label.svg")
@@ -168,7 +163,31 @@ class LabelBuilder:
         param.anchor = anchor
         c = ANCHOR_OFFSETS[anchor]
         param.xc, param.yc = c
-        return DataInfoLabel(param, comps)
+        return param
+
+    def info_label(
+        self,
+        anchor: str,
+        comps: list[XRangeSelection] | list[YRangeSelection],
+        title: str | None = None,
+        empty_text: str | None = None,
+    ) -> DataInfoLabel:
+        """Make an info label `plot item`
+
+        Args:
+            anchor: anchor position. See :py:class:`.LabelParam` for details
+            comps: list of :py:class:`.label.XRangeComputation` or
+             :py:class:`.label.YRangeComputation` objects
+            title: label name. Default is None
+            empty_text: text displayed instead of the values when no curve has a
+             sample inside the range. See :py:class:`.DataInfoLabel` for details.
+             Default is None
+
+        Returns:
+            :py:class:`.DataInfoLabel` object
+        """
+        param = self.__make_info_label_param(anchor, title)
+        return DataInfoLabel(param, comps, empty_text=empty_text)
 
     def range_info_label(
         self,
@@ -202,6 +221,58 @@ class LabelBuilder:
         """
         info = RangeInfo(label, range, function)
         return self.info_label(anchor, info, title=title)
+
+    def range_cursor_label(
+        self,
+        rangeselection: XRangeSelection | YRangeSelection,
+        specs: list[tuple[str, Callable]],
+        title: str | None = None,
+    ) -> RangeInfoLabel:
+        """Make a label `plot item` attached to a range selection, showing values
+        computed from the positions of its cursors only
+
+        The label follows the range selection: it is centered on an
+        `XRangeSelection` at the bottom of the canvas, or on a `YRangeSelection` at
+        the right of the canvas.
+
+        Args:
+            rangeselection: range selection object
+            specs: list of (label, function) tuples: each function takes the
+             minimum and maximum bounds of the range (sorted) and returns the values
+             used to format its label. See :py:class:`.RangeBoundsInfo`
+            title: label name. Default is None
+
+        Returns:
+            :py:class:`.RangeInfoLabel` object
+
+        Example::
+
+            xrange = make.xrange(-2, 2)
+            label = make.range_cursor_label(
+                xrange,
+                [
+                    ("%g &lt; x &lt; %g", lambda xmin, xmax: (xmin, xmax)),
+                    ("∆x=%g", lambda xmin, xmax: xmax - xmin),
+                ],
+                title="X-range",
+            )
+        """
+        if isinstance(rangeselection, XRangeSelection):
+            anchor = "B"
+        elif isinstance(rangeselection, YRangeSelection):
+            anchor = "R"
+        else:
+            raise TypeError(
+                "Invalid range selection type: "
+                f"{type(rangeselection).__name__}. "
+                "Expected XRangeSelection or YRangeSelection."
+            )
+        param = self.__make_info_label_param(anchor, title)
+        comps = [
+            RangeBoundsInfo(label, rangeselection, function)
+            for label, function in specs
+        ]
+        return RangeInfoLabel(param, comps, rangeselection)
 
     def computation(
         self,
@@ -245,6 +316,7 @@ class LabelBuilder:
         anchor: str,
         specs: list[tuple[CurveItem, str, Callable]] | list[tuple[str, Callable]],
         title: str | None = None,
+        empty_text: str | None = None,
     ) -> DataInfoLabel:
         """Make computation labels  `plot item`
 
@@ -254,6 +326,9 @@ class LabelBuilder:
             specs: list of (curve, label, function) tuples for `XRangeComputation`,
              list of (label, function) tuples for `YRangeComputation`
             title: label name. Default is None
+            empty_text: text displayed instead of the values when no curve has a
+             sample inside the range. See :py:class:`.DataInfoLabel` for details.
+             Default is None
 
         Returns:
             Data info label object
@@ -280,7 +355,7 @@ class LabelBuilder:
                 f"{type(rangeselection).__name__}. "
                 "Expected XRangeSelection or YRangeSelection."
             )
-        return self.info_label(anchor, comps, title=title)
+        return self.info_label(anchor, comps, title=title, empty_text=empty_text)
 
     def computation2d(
         self,
