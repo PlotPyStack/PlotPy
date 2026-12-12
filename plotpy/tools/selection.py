@@ -49,13 +49,18 @@ class SelectTool(InteractiveTool):
         # Initialisation du filtre
         start_state = filter.new_state()
         # Bouton gauche :
-        ObjectHandler(filter, QC.Qt.MouseButton.LeftButton, start_state=start_state)
+        handler = ObjectHandler(
+            filter, QC.Qt.MouseButton.LeftButton, start_state=start_state
+        )
+        # The undo history is shared, as the actions are undone in the order they
+        # were done whatever the keyboard modifiers which started the drags
         ObjectHandler(
             filter,
             QC.Qt.MouseButton.LeftButton,
             mods=QC.Qt.KeyboardModifier.ControlModifier,
             start_state=start_state,
             multiselection=True,
+            undo_history=handler.undo_history,
         )
         filter.add_event(
             start_state,

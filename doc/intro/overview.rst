@@ -106,7 +106,9 @@ The :mod:`plotpy` library provides the following features:
   - specific image features:
 
     - contrast adjustment panel: select the LUT by moving a range selection
-      object on the image levels histogram, eliminate outliers, ...
+      object on the image levels histogram (hold down `Ctrl` while dragging a
+      bound to adjust the range symmetrically around its center), eliminate
+      outliers, ...
 
     - X-axis and Y-axis cross-sections: support for multiple images,
       average cross-section tool on a rectangular area, ...

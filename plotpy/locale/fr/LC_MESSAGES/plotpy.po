@@ -167,7 +167,7 @@ msgid "Range"
 msgstr "Intervalle"
 
 msgid "Eliminate outliers"
-msgstr "Éliminer les bords"
+msgstr "Écrêter les extrêmes"
 
 msgid "Contrast"
 msgstr "Contraste"
@@ -191,10 +191,10 @@ msgid "Scale the image's display range according to data range"
 msgstr "Adapte l'échelle d'affichage des niveaux de l'image aux données"
 
 msgid "Eliminate %"
-msgstr "Éliminer %"
+msgstr "Écrêter (%)"
 
-msgid "Eliminate outliers from the image's display range, based on a percentage of the data range"
-msgstr "Elimine les bords de l'histogramme des niveaux de l'image, en fonction d'un pourcentage de la dynamique"
+msgid "Adjust contrast by clipping a percentage of the histogram mass at both ends, without changing the image data"
+msgstr "Ajuster le contraste en écartant une fraction de la masse de l'histogramme à chaque extrémité, sans modifier les pixels"
 
 msgid "Set range"
 msgstr "Définir l'échelle"
@@ -1227,6 +1227,20 @@ msgstr "Curseur croix"
 
 msgid "Signal statistics"
 msgstr "Statistiques du signal"
+
+#, python-format
+msgid "Samples in range: %d"
+msgstr "Échantillons dans l'intervalle : %d"
+
+#, python-format
+msgid "∆x<sub>samples</sub>=%g"
+msgstr "∆x<sub>échantillons</sub>=%g"
+
+msgid "No sample in range"
+msgstr "Aucun échantillon dans l'intervalle"
+
+msgid "X-range"
+msgstr "Intervalle en X"
 
 msgid "Y-range"
 msgstr "Intervalle en Y"

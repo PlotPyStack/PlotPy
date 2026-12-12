@@ -12,6 +12,15 @@ Contrast adjustment
 The `contrast adjustment` panel is a widget which displays the image levels
 histogram and allows to manipulate it in order to adjust the image contrast.
 
+The contrast range is selected with a range selection on the levels histogram:
+drag one of its bounds to move this bound, or its middle handle to move the
+whole range. Holding down the `Ctrl` key while dragging a bound expands or
+shrinks the range symmetrically around its center, which stays unchanged (as
+`Ctrl`-dragging a handle of a circle or an ellipse changes its size without
+moving its center). Such a drag is refused when the bounds would meet or cross
+each other or, with a Z-axis logarithmic scale, when a bound would be lower than
+or equal to zero.
+
 .. autoclass:: ContrastAdjustment
 """
 
@@ -47,6 +56,64 @@ if TYPE_CHECKING:
     from plotpy.plot.manager import PlotManager
 
 
+class _ContrastRangeSelection(XRangeSelection):
+    """Range selection of the levels histogram
+
+    Dragging a bound with the `Ctrl` key held down moves the other bound
+    symmetrically, so that the center of the contrast range stays unchanged.
+    """
+
+    def move_point_to(
+        self, handle: int, pos: tuple[float, float], ctrl: bool = False
+    ) -> None:
+        """Move a handle as returned by hit_test to the new position
+
+        Args:
+            handle: Handle
+            pos: Position
+            ctrl: True if <Ctrl> button is being pressed, False otherwise
+        """
+        if not ctrl or handle not in (0, 1):
+            super().move_point_to(handle, pos, ctrl)
+            return
+        old_min, old_max = self.get_range()
+        center = (old_min + old_max) / 2
+        val = pos[0]
+        other = 2 * center - val
+        _min, _max = (val, other) if handle == 0 else (other, val)
+        if _min == _max or (_min > _max) != (old_min > old_max):
+            # The bounds would meet or cross each other
+            return
+        histogram: LevelsHistogram = self.plot()
+        if min(_min, _max) <= 0 and any(
+            item.get_zaxis_log_state() for item, _curve in histogram.tracked_items_gen()
+        ):
+            # The LUT range of images with a logarithmic scale would be clipped
+            # to positive values, which would move the center of the range
+            return
+        self.set_range(_min, _max)
+
+    def snapshot_geometry(self) -> tuple[float, float]:
+        """Return a snapshot of the geometry of the shape
+
+        Returns:
+            Contrast range (min, max)
+        """
+        return self.get_range()
+
+    def restore_geometry(
+        self, snapshot: tuple[float, float], dosignal: bool = True
+    ) -> None:
+        """Restore the geometry of the shape from a snapshot
+
+        Args:
+            snapshot: Snapshot returned by :py:meth:`snapshot_geometry`
+            dosignal: True to emit the signals emitted when a handle is moved with the
+             mouse, False otherwise
+        """
+        self.set_range(*snapshot, dosignal=dosignal)
+
+
 class LevelsHistogram(BasePlot):
     """Image levels histogram widget
 
@@ -73,7 +140,7 @@ class LevelsHistogram(BasePlot):
         self.param = CurveParam(_("Curve"), icon="curve.svg")
         self.param.read_config(CONF, "histogram", "curve")
 
-        self.range = XRangeSelection(0, 1)
+        self.range = _ContrastRangeSelection(0, 1)
         self.range_mono_color = self.range.shapeparam.sel_line.color
         self.range_multi_color = CONF.get("histogram", "range/multi/color", "red")
 
@@ -551,8 +618,8 @@ class ContrastAdjustment(PanelWidget):
             icon=get_icon("eliminate_outliers.svg"),
             triggered=self.eliminate_outliers,
             tip=_(
-                "Eliminate outliers from the image's display range, "
-                "based on a percentage of the data range"
+                "Adjust contrast by clipping a percentage of the histogram mass "
+                "at both ends, without changing the image data"
             ),
         )
         setrange_ac = create_action(

@@ -152,9 +152,13 @@ Labels
    :members:
 .. autoclass:: plotpy.items.YRangeComputation
    :members:
+.. autoclass:: plotpy.items.RangeBoundsInfo
+   :members:
 .. autoclass:: plotpy.items.RangeComputation2d
    :members:
 .. autoclass:: plotpy.items.DataInfoLabel
+   :members:
+.. autoclass:: plotpy.items.RangeInfoLabel
    :members:
 .. autoclass:: plotpy.items.ObjectInfo
    :members:

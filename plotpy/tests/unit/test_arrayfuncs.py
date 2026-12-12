@@ -42,8 +42,23 @@ def test_get_nan_min_max_regular() -> None:
     assert arrayfuncs.get_nan_max(data) == 4.0
 
 
+def test_get_finite_range() -> None:
+    """Infinite values are ignored, like NaNs."""
+    data = np.array([3.0, np.inf, 1.0, np.nan, -np.inf, 4.0])
+    assert arrayfuncs.get_finite_range(data) == (1.0, 4.0)
+    assert arrayfuncs.get_finite_range(data[:4]) == (1.0, 3.0)
+    # Like get_nan_range, the mask of a masked array is ignored
+    masked = np.ma.array(data, mask=[0, 0, 1, 0, 0, 0])
+    assert arrayfuncs.get_finite_range(masked) == (1.0, 4.0)
+    assert arrayfuncs.get_finite_range(np.array([5, 2, 7])) == (2, 7)
+    for data in (np.array([np.inf, np.nan, -np.inf]), np.array([], dtype=float)):
+        rng = arrayfuncs.get_finite_range(data)
+        assert np.isnan(rng[0]) and np.isnan(rng[1])
+
+
 if __name__ == "__main__":
     test_get_nan_min_max_empty_float()
     test_get_nan_min_max_empty_integer()
     test_get_nan_min_max_all_nan()
     test_get_nan_min_max_regular()
+    test_get_finite_range()

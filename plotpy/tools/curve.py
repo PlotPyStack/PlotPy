@@ -36,7 +36,7 @@ from plotpy.tools.base import (
 from plotpy.tools.cursor import BaseCursorTool
 
 if TYPE_CHECKING:
-    from plotpy.items.label import DataInfoLabel
+    from plotpy.items.label import DataInfoLabel, RangeInfoLabel
     from plotpy.plot.base import BasePlot
     from plotpy.plot.manager import PlotManager
 
@@ -58,6 +58,12 @@ class BaseRangeCursorTool(BaseCursorTool):
     ICON = ""  # No icon by default, subclasses should set this
     SWITCH_TO_DEFAULT_TOOL = True
     LABELFUNCS: tuple[tuple[str, Callable[..., Any]], ...] | None = None
+    #: Text of the statistics label when no curve has a sample inside the range
+    EMPTY_TEXT: str | None = None
+    #: Title and functions of the label attached to the range selection, showing
+    #: values computed from the cursor positions only (no such label if None)
+    CURSOR_TITLE: str | None = None
+    CURSOR_LABELFUNCS: tuple[tuple[str, Callable[..., Any]], ...] | None = None
     SHAPECLASS: type[XRangeSelection | YRangeSelection] = XRangeSelection
 
     def __init__(
@@ -72,6 +78,7 @@ class BaseRangeCursorTool(BaseCursorTool):
         super().__init__(manager, toolbar_id, title=title, icon=icon, tip=tip)
         self.last_item_holder = LastItemHolder(ICurveItemType)
         self.label: DataInfoLabel | None = None
+        self.cursor_label: RangeInfoLabel | None = None
         self.labelfuncs = labelfuncs or self.LABELFUNCS
 
     def create_shape(self) -> XRangeSelection | YRangeSelection:
@@ -87,20 +94,50 @@ class BaseRangeCursorTool(BaseCursorTool):
         """Return computation specs"""
         raise NotImplementedError
 
+    def _attach_label(self, label: DataInfoLabel) -> DataInfoLabel:
+        """Attach label to the plot, above the other items
+
+        Args:
+            label: Label to attach
+
+        Returns:
+            The attached label
+        """
+        plot = self.manager.get_plot()
+        label.attach(plot)
+        label.setZ(plot.get_max_z() + 1)
+        label.setVisible(True)
+        return label
+
     def create_label(self) -> DataInfoLabel:
         """Create label associated with the tool"""
         # The following import is here to avoid circular imports
         # pylint: disable=import-outside-toplevel
         from plotpy.builder import make
 
-        plot = self.manager.get_plot()
         title = self.get_label_title()
         specs = self.get_computation_specs()
-        label = make.computations(self.shape, "TL", specs, title)
-        label.attach(plot)
-        label.setZ(plot.get_max_z() + 1)
-        label.setVisible(True)
-        return label
+        label = make.computations(
+            self.shape, "TL", specs, title, empty_text=self.EMPTY_TEXT
+        )
+        return self._attach_label(label)
+
+    def create_cursor_label(self) -> RangeInfoLabel | None:
+        """Create the label attached to the range selection, showing values
+        computed from the cursor positions only
+
+        Returns:
+            The label, or None if the tool has no cursor label functions
+        """
+        if not self.CURSOR_LABELFUNCS:
+            return None
+        # The following import is here to avoid circular imports
+        # pylint: disable=import-outside-toplevel
+        from plotpy.builder import make
+
+        specs = list(self.CURSOR_LABELFUNCS)
+        label = make.range_cursor_label(self.shape, specs, self.CURSOR_TITLE)
+        return self._attach_label(label)
 
     def move(self, filter: StatefulEventFilter, event: QG.QMouseEvent) -> None:
         """Move tool action
@@ -112,6 +149,8 @@ class BaseRangeCursorTool(BaseCursorTool):
         super().move(filter, event)
         if self.label is None:
             self.label = self.create_label()
+        if self.cursor_label is None:
+            self.cursor_label = self.create_cursor_label()
 
     def end_move(self, filter: StatefulEventFilter, event: QG.QMouseEvent) -> None:
         """End shape move
@@ -121,13 +160,23 @@ class BaseRangeCursorTool(BaseCursorTool):
             event: Qt mouse event
         """
         super().end_move(filter, event)
-        if self.label is not None:
-            filter.plot.add_item_with_z_offset(self.label, SHAPE_Z_OFFSET)
-            self.label = None
+        for label in (self.label, self.cursor_label):
+            if label is not None:
+                filter.plot.add_item_with_z_offset(label, SHAPE_Z_OFFSET)
+        self.label = self.cursor_label = None
 
 
 class CurveStatsTool(BaseRangeCursorTool):
     """X-range curve statistics tool
+
+    The tool shows two labels:
+
+    * a statistics label (top left corner of the canvas), computed from the samples
+      of the selected curve inside the X range (see ``LABELFUNCS``): when the
+      curve has no sample inside the range, it shows "No sample in range" instead,
+    * an "X-range" label attached to the range selection, computed from the cursor
+      positions only (see ``CURSOR_LABELFUNCS``): e.g. the distance between
+      the cursors, which may differ from the X extent of the curve samples.
 
     Args:
         manager: PlotManager Instance
@@ -142,14 +191,27 @@ class CurveStatsTool(BaseRangeCursorTool):
     TITLE = _("Signal statistics")
     ICON = "xrange.svg"
     LABELFUNCS: tuple[tuple[str, Callable[..., Any]], ...] = (
+        (
+            _("Samples in range: %d"),
+            lambda *args: np.count_nonzero(~np.isnan(args[0])),
+        ),
         ("%g &lt; x &lt; %g", lambda *args: (np.nanmin(args[0]), np.nanmax(args[0]))),
         ("%g &lt; y &lt; %g", lambda *args: (np.nanmin(args[1]), np.nanmax(args[1]))),
-        ("∆x=%g", lambda *args: np.nanmax(args[0]) - np.nanmin(args[0])),
+        (
+            _("∆x<sub>samples</sub>=%g"),
+            lambda *args: np.nanmax(args[0]) - np.nanmin(args[0]),
+        ),
         ("∆y=%g", lambda *args: np.nanmax(args[1]) - np.nanmin(args[1])),
         ("&lt;y&gt;=%g", lambda *args: np.nanmean(args[1])),
         ("σ(y)=%g", lambda *args: np.nanstd(args[1])),
         ("∑(y)=%g", lambda *args: np.nansum(args[1])),
         ("∫ydx=%g", lambda *args: spt.trapezoid(args[1], args[0])),
+    )
+    EMPTY_TEXT = _("No sample in range")
+    CURSOR_TITLE = _("X-range")
+    CURSOR_LABELFUNCS: tuple[tuple[str, Callable[..., Any]], ...] = (
+        ("%g &lt; x &lt; %g", lambda xmin, xmax: (xmin, xmax)),
+        ("∆x=%g", lambda xmin, xmax: xmax - xmin),
     )
     SHAPECLASS = XRangeSelection
 
@@ -199,6 +261,9 @@ class CurveStatsTool(BaseRangeCursorTool):
 class YRangeCursorTool(BaseRangeCursorTool):
     """Y-range cursor tool
 
+    The label of the tool is attached to the Y range selection (at the right of the
+    canvas): its values are computed from the cursor positions only.
+
     Args:
         manager: PlotManager Instance
         toolbar_id: Toolbar Id to use. Defaults to DefaultToolbarID.
@@ -239,6 +304,16 @@ class YRangeCursorTool(BaseRangeCursorTool):
     def get_computation_specs(self) -> list[tuple[str, Callable[..., Any]]]:
         """Return computation specs"""
         return [(label, func) for label, func in self.labelfuncs]
+
+    def create_label(self) -> RangeInfoLabel:
+        """Create label associated with the tool, attached to the range selection"""
+        # The following import is here to avoid circular imports
+        # pylint: disable=import-outside-toplevel
+        from plotpy.builder import make
+
+        specs = self.get_computation_specs()
+        label = make.range_cursor_label(self.shape, specs, self.get_label_title())
+        return self._attach_label(label)
 
 
 class AntiAliasingTool(ToggleTool):

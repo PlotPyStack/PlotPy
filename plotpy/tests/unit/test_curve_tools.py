@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import warnings
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 import qtpy.QtCore as QC
 from guidata.qthelpers import exec_dialog, qt_app_context
 
+from plotpy.builder import make
 from plotpy.coords import canvas_to_axes
 from plotpy.interfaces.items import ICurveItemType
 from plotpy.tests.unit.utils import (
@@ -20,11 +24,207 @@ from plotpy.tools.curve import DownSamplingTool
 
 if TYPE_CHECKING:
     from plotpy.items.curve.base import CurveItem
+    from plotpy.plot.base import BasePlot
 
 
-from plotpy.items import DataInfoLabel, XRangeSelection
-from plotpy.tools import CurveStatsTool
+from plotpy.items import (
+    DataInfoLabel,
+    RangeBoundsInfo,
+    RangeInfoLabel,
+    XRangeComputation,
+    XRangeSelection,
+    YRangeSelection,
+)
+from plotpy.tools import CurveStatsTool, YRangeCursorTool
 from plotpy.tools.selection import SelectTool
+
+
+def get_runtime_warnings(caught: list[warnings.WarningMessage]) -> list[str]:
+    """Return the messages of the recorded `RuntimeWarning` warnings"""
+    return [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+def get_range_tool_items(
+    plot: BasePlot,
+) -> tuple[XRangeSelection | YRangeSelection, DataInfoLabel | None, RangeInfoLabel]:
+    """Return the last range selection, statistics label and cursor label of a plot
+
+    Args:
+        plot: Plot
+
+    Returns:
+        Tuple (range selection, statistics label or None, cursor label)
+    """
+    items = plot.get_items()
+    ranges = [it for it in items if isinstance(it, (XRangeSelection, YRangeSelection))]
+    cursor_labels = [it for it in items if isinstance(it, RangeInfoLabel)]
+    stats_labels = [
+        it
+        for it in items
+        if isinstance(it, DataInfoLabel) and not isinstance(it, RangeInfoLabel)
+    ]
+    return ranges[-1], (stats_labels or [None])[-1], cursor_labels[-1]
+
+
+def get_label_lines(label: DataInfoLabel) -> list[str]:
+    """Return the lines of a label below its title, after updating its text"""
+    label.update_text()
+    return label.get_plain_text().splitlines()[1:]
+
+
+def test_curve_stat_tool_click_without_drag():
+    """Test the curve stats tool when clicking without dragging.
+
+    The X range has a zero width and contains no sample: the statistics label says
+    so, the cursor label shows a zero width, and drawing them must not emit
+    `RuntimeWarning` warnings.
+    """
+    with qt_app_context(exec_loop=False):
+        win, _tool = create_window(CurveStatsTool)
+        win.show()
+        plot = win.manager.get_plot()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            drag_mouse(win, np.array([0.5]), np.array([0.5]))
+            plot.canvas().grab()  # Draws the statistics label
+        assert not get_runtime_warnings(caught)
+        _xrange, stats_label, cursor_label = get_range_tool_items(plot)
+        assert get_label_lines(stats_label) == ["No sample in range"]
+        assert get_label_lines(cursor_label)[-1] == "∆x=0"
+        exec_dialog(win)
+
+
+@pytest.mark.parametrize(
+    "xmin, xmax", [(20.0, 30.0), (2.5, 3.5)], ids=["outside_curve", "nan_values"]
+)
+def test_xrange_computation_without_finite_value(xmin: float, xmax: float) -> None:
+    """Test the X-range statistics of a range without finite Y value."""
+    with qt_app_context(exec_loop=False):
+        x = np.linspace(0.0, 10.0, 101)
+        y = np.where((x > 2.0) & (x < 4.0), np.nan, np.sin(x))
+        curve = make.curve(x, y)
+        xrange = XRangeSelection(xmin, xmax)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            texts = {
+                label: XRangeComputation(label, curve, xrange, function).get_text()
+                for label, function in CurveStatsTool.LABELFUNCS
+            }
+        assert not get_runtime_warnings(caught)
+        assert texts["%g &lt; y &lt; %g"] == "nan &lt; y &lt; nan"
+
+
+def test_curve_stat_tool_cursor_label():
+    """Test the labels of the curve stats tool when the range exceeds the curve.
+
+    The cursor label shows the range between the cursors, whatever the curve
+    samples, whereas the statistics label is computed from the samples inside the
+    range, or says that there is none.
+    """
+    with qt_app_context(exec_loop=False):
+        x = np.linspace(0.0, 10.0, 101)
+        curve = make.curve(x, np.sin(x))
+        win, _tool = create_window(CurveStatsTool, items=[curve])
+        win.show()
+        plot = win.manager.get_plot()
+        drag_mouse(win, np.array([0.4, 0.6]), np.array([0.5, 0.5]))
+        xrange, stats_label, cursor_label = get_range_tool_items(plot)
+
+        # Range partly outside the curve (with reversed bounds)
+        xrange.set_range(20.0, 5.0)
+        assert get_label_lines(cursor_label) == ["5 < x < 20", "∆x=15"]
+        stats_lines = get_label_lines(stats_label)
+        assert stats_lines[0] == "Samples in range: 51"
+        assert "∆xsamples=5" in stats_lines
+
+        # Range outside the curve
+        xrange.set_range(20.0, 30.0)
+        assert get_label_lines(cursor_label) == ["20 < x < 30", "∆x=10"]
+        assert get_label_lines(stats_label) == ["No sample in range"]
+        exec_dialog(win)
+
+
+def test_range_cursor_label_position():
+    """Test that the cursor label follows its range selection, inside the canvas"""
+    with qt_app_context(exec_loop=False):
+        win, _tool = create_window(CurveStatsTool)
+        win.show()
+        plot = win.manager.get_plot()
+        drag_mouse(win, np.array([0.4, 0.6]), np.array([0.5, 0.5]))
+        xrange, _stats_label, label = get_range_tool_items(plot)
+        label.update_text()
+        canvas_rect = QC.QRectF(plot.canvas().contentsRect())
+        xmap = plot.canvasMap(label.xAxis())
+        ymap = plot.canvasMap(label.yAxis())
+        xmin, xmax = plot.get_axis_limits(xrange.xAxis())
+        width = xmax - xmin
+
+        for ratio in (0.3, 0.6):
+            center = xmin + ratio * width
+            xrange.set_range(center - 0.05 * width, center + 0.05 * width)
+            x0, y0 = label.get_origin(xmap, ymap, canvas_rect)
+            assert x0 == pytest.approx(xmap.transform(center))
+            assert y0 == canvas_rect.bottom()
+
+        # The label is hit where it is drawn
+        x, y = label.get_top_left(xmap, ymap, canvas_rect)
+        rect = label.get_text_rect()
+        inside = QC.QPointF(x + rect.width() / 2, y + rect.height() / 2)
+        assert label.hit_test(inside)[2]
+
+        # Range partly outside the canvas: the label stays inside the canvas
+        xrange.set_range(xmax - 0.05 * width, xmax + 10 * width)
+        x, y = label.get_top_left(xmap, ymap, canvas_rect)
+        assert canvas_rect.left() <= x <= canvas_rect.right() - rect.width()
+        assert canvas_rect.top() <= y <= canvas_rect.bottom() - rect.height()
+
+        # Range removed from the plot: the label is neither drawn nor hit
+        plot.del_item(xrange)
+        assert label.hit_test(inside) == (1000.0, None, False, None)
+        exec_dialog(win)
+
+
+def test_y_range_cursor_tool_label():
+    """Test that the label of the Y-range cursor tool is attached to its range"""
+    with qt_app_context(exec_loop=False):
+        win, _tool = create_window(YRangeCursorTool)
+        win.show()
+        plot = win.manager.get_plot()
+        drag_mouse(win, np.array([0.5, 0.5]), np.array([0.3, 0.6]))
+        yrange, _stats_label, label = get_range_tool_items(plot)
+        assert isinstance(yrange, YRangeSelection)
+        ymin, ymax = sorted(yrange.get_range())
+        assert get_label_lines(label) == [
+            f"{ymin:g} < y < {ymax:g}",
+            f"∆y={ymax - ymin:g}",
+        ]
+        canvas_rect = QC.QRectF(plot.canvas().contentsRect())
+        xmap = plot.canvasMap(label.xAxis())
+        ymap = plot.canvasMap(label.yAxis())
+        x0, y0 = label.get_origin(xmap, ymap, canvas_rect)
+        assert x0 == canvas_rect.right()
+        assert y0 == pytest.approx(ymap.transform(0.5 * (ymin + ymax)))
+        exec_dialog(win)
+
+
+def test_range_bounds_info_datetime_axis():
+    """Test that the cursor bounds are formatted as dates on a datetime axis"""
+    with qt_app_context(exec_loop=False):
+        t0 = datetime(2026, 1, 1, 12).timestamp()
+        x = t0 + np.arange(0.0, 3600.0, 60.0)
+        win, _tool = create_window(CurveStatsTool, items=[make.curve(x, np.sin(x))])
+        plot = win.manager.get_plot()
+        plot.set_axis_datetime("bottom", format="%H:%M:%S")
+        xrange = make.xrange(t0 + 1200.0, t0 + 600.0)
+        plot.add_item(xrange)
+        texts = [
+            RangeBoundsInfo(label, xrange, function).get_text()
+            for label, function in CurveStatsTool.CURSOR_LABELFUNCS
+        ]
+        start = plot.format_coordinate_value(t0 + 600.0, "bottom")
+        end = plot.format_coordinate_value(t0 + 1200.0, "bottom")
+        assert texts == [f"{start} &lt; x &lt; {end}", "∆x=600"]
+        assert ":" in start
 
 
 def test_curve_stat_tool():
@@ -48,10 +248,11 @@ def test_curve_stat_tool():
             if isinstance(item, (DataInfoLabel, XRangeSelection))
         ]
 
-        assert len(new_stat_items) == len(original_stat_items) + 2
+        assert len(new_stat_items) == len(original_stat_items) + 3
 
-        # There should be one more new DataInfoLabel and one new XRangeSelection
-        # compared to the original plot items (before mouse drag)
+        # There should be two more new DataInfoLabel (statistics and cursor labels)
+        # and one new XRangeSelection compared to the original plot items (before
+        # mouse drag)
 
         win.manager.add_tool(SelectTool).activate()
         plot.unselect_all()
@@ -209,6 +410,9 @@ def test_edit_point_tool():
 
 if __name__ == "__main__":
     test_curve_stat_tool()
+    test_curve_stat_tool_cursor_label()
+    test_range_cursor_label_position()
+    test_y_range_cursor_tool_label()
     test_free_select_point_tool()
     test_contrained_select_point_tool()
     test_select_points_tool()
